@@ -1,3 +1,4 @@
+import {CurrencyIcon} from './currencyArt';
 import React,{useEffect,useRef,useState} from 'react';
 import {read,write} from './native';
 import {addSale,positionResult,type TradePlan,type TradePosition,type TradeSale} from '../shared/tradeJournal';
@@ -15,7 +16,7 @@ function Position({value,busy,onSale}:{value:TradePosition;busy:boolean;onSale:(
  const exchange=value.exchange;
  const buyCurrency=exchange?.buyCurrency??value.quote;
  return <details>
-  <summary>{value.base} / {value.quote} · {value.league} · {new Date(value.at).toLocaleString('ru')}</summary>
+  <summary><CurrencyIcon id={value.base} /> {value.base} / <CurrencyIcon id={value.quote} /> {value.quote} · {value.league} · {new Date(value.at).toLocaleString('ru')}</summary>
   <p>В позиции {money(result.remaining)} из {money(value.quantity)} {value.base}. Плановая прибыль {money(result.target)} {value.quote}.</p>
   <p>Покупка по {money(value.buy)} {buyCurrency} за единицу · расходы {money(value.cost)} {buyCurrency} · золото {money(value.gold)}.</p>
   {exchange&&<p>На момент расчёта 1 Divine Orb = {money(exchange.exaltedPerDivine)} Exalted Orb · {
@@ -73,3 +74,4 @@ export function TradeJournal({draft,league}:{draft:TradePlan|null;league:string}
   {error&&<p role="alert">{error}</p>}
  </section>;
 }
+

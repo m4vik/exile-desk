@@ -1,3 +1,4 @@
+import {CurrencyIcon} from './currencyArt';
 import React,{useEffect,useRef,useState} from 'react';
 import {read,write} from './native';
 import {fillUnpricedHoldings,parseHoldings,stashValue,type Holding} from '../shared/stash';
@@ -57,7 +58,7 @@ export function Stash({host,token}:{host:string;token:string}){
  const {total,missing}=stashValue(rows);
  return <section><details><summary>Личный сундук · {league} · {total.toLocaleString('ru')} Divine</summary>
  <p>Сумма по позициям с указанной ценой. Без оценки: {missing.length}.</p>
- {rows.map(r=><p key={r.id}><strong>{r.name}</strong>　{r.quantity} шт.　{r.price===null?'Без оценки':(r.quantity*r.price).toLocaleString('ru')+' Divine'}　<button disabled={busy} onClick={()=>{setEditing(r.id);setName(r.name);setQuantity(String(r.quantity));setPrice(r.price===null?'':String(r.price))}}>Изменить</button> <button disabled={busy} onClick={()=>{if(confirm('Удалить позицию «'+r.name+'»?'))void commit(async()=>rows.filter(x=>x.id!==r.id),()=>{if(editing===r.id){setEditing('');setName('');setQuantity('1');setPrice('')}})}}>Удалить</button>
+ {rows.map(r=><p key={r.id}><strong><CurrencyIcon id={r.name} /> {r.name}</strong>　{r.quantity} шт.　{r.price===null?'Без оценки':(r.quantity*r.price).toLocaleString('ru')+' Divine'}　<button disabled={busy} onClick={()=>{setEditing(r.id);setName(r.name);setQuantity(String(r.quantity));setPrice(r.price===null?'':String(r.price))}}>Изменить</button> <button disabled={busy} onClick={()=>{if(confirm('Удалить позицию «'+r.name+'»?'))void commit(async()=>rows.filter(x=>x.id!==r.id),()=>{if(editing===r.id){setEditing('');setName('');setQuantity('1');setPrice('')}})}}>Удалить</button>
  {r.quote&&<><br/><small>poe.ninja · {new Date(r.quote.received).toLocaleString('ru')}{r.quote.stale?' · архивная сводка':''}</small></>}</p>)}
  <div className="fields"><label>Предмет<input value={name} onChange={e=>setName(e.target.value)}/></label><label>Количество<input type="number" min="1" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label><label>Цена за штуку, Divine<input inputMode="decimal" placeholder="Неизвестно" value={price} onChange={e=>setPrice(e.target.value)}/></label></div>
  <button disabled={busy} onClick={submit}>{editing?'Сохранить изменения':'Добавить позицию'}</button>
@@ -75,3 +76,4 @@ export function Stash({host,token}:{host:string;token:string}){
  {notice&&<p role="status">{notice}</p>}
  {missing.length>0&&<p>Без оценки: {missing.map(r=>r.name+' × '+r.quantity).join(', ')}</p>}{error&&<p role="alert">{error}</p>}</details></section>
 }
+

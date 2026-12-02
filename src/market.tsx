@@ -1,3 +1,4 @@
+import {CurrencyIcon, currencyName as name} from './currencyArt';
 import {TradeJournal} from './tradeJournal';
 import React, {useEffect, useState} from 'react';
 import {convertAmount, divineQuote, flip, flipConversion, rankLeagueStartCandidates, type FlipCurrency, type Market, type Pair, type Point} from '../shared/market';
@@ -6,22 +7,6 @@ import {DEMO_LEAGUES, getDemoMarket} from './demoMarket';
 import {read, write} from './native';
 
 const fmt = (n: number) => n.toLocaleString('ru', {maximumFractionDigits: 4});
-const known: Record<string, string> = {
-  CurrencyModValues: 'Divine Orb',
-  CurrencyRerollRare: 'Chaos Orb',
-  CurrencyAddModToRare: 'Exalted Orb',
-  CurrencyUpgradeToUnique: 'Orb of Chance',
-  CurrencyRerollUnique: 'Vaal Orb',
-  GreaterJewellersOrb: "Greater Jeweller's Orb",
-  PerfectJewellersOrb: "Perfect Jeweller's Orb",
-  OmenOfWhittling: 'Omen of Whittling',
-};
-
-function name(id: string) {
-  const tail = id.split('/').pop() ?? id;
-  return known[tail] ?? tail.replace(/([a-z])([A-Z])/g, '$1 $2');
-}
-
 const pairKey = (p: Pick<Pair, 'base' | 'quote'>) => p.base + '|' + p.quote;
 
 async function retryDelay(signal: AbortSignal) {
@@ -35,20 +20,6 @@ async function retryDelay(signal: AbortSignal) {
     const timer = window.setTimeout(finish, 1500);
     signal.addEventListener('abort', finish, {once: true});
   });
-}
-
-const currencyIcons: Record<string, string> = {
-  CurrencyModValues: 'divine',
-  CurrencyRerollRare: 'chaos',
-  CurrencyAddModToRare: 'exalted',
-  CurrencyUpgradeToRare: 'alch',
-};
-
-function CurrencyIcon({id}: {id: string}) {
-  const icon = currencyIcons[id.split('/').at(-1) ?? ''];
-  return icon
-    ? <img className="currency-icon" src={`/icons/${icon}.png`} alt="" />
-    : <span className="currency-icon currency-placeholder" aria-hidden="true">◇</span>;
 }
 
 function PairName({base, quote}: Pick<Pair, 'base' | 'quote'>) {
@@ -307,6 +278,30 @@ export function MarketPage({host, token}: {host: string; token: string}) {
     setView('overview');
   }
 
+  const [dragging, setDragging] = useState(false);
+  const pairDragType = 'application/x-exiledesk-pair';
+  const shelf = <>
+    <div className={'flip-slot' + (dragging ? ' ready' : '')}
+      onDragOver={e => {if (e.dataTransfer.types.includes(pairDragType)) e.preventDefault();}}
+      onDrop={e => {
+        e.preventDefault();
+        setDragging(false);
+        const target = data?.pairs.find(item => pairKey(item) === e.dataTransfer.getData(pairDragType));
+        if (target) {selectPair(target); setView('flip');}
+      }}
+      >
+      <strong>{view === 'flip' && pair ? <PairName base={selected[rev ? 1 : 0]} quote={selected[rev ? 0 : 1]} /> : '⇄ Калькулятор флипа'}</strong><small>Перетащи сюда пару</small>
+    </div>
+    <input aria-label="Найти валютную пару" placeholder="Найти валюту" value={filter} onChange={e => setFilter(e.target.value)} />
+          <div className="pair-shelf">
+            {!shown.length && <small>Пары не найдены</small>}{shown.map(item => (
+              <button key={pairKey(item)} aria-pressed={pairKey(item) === pair} draggable onDragStart={e => {e.dataTransfer.setData(pairDragType, pairKey(item)); setDragging(true);}} onDragEnd={() => setDragging(false)} onClick={() => selectPair(item)}>
+                <PairName {...item} /><small>{fmt(item.rate)}</small>
+                {fav.includes(league + '|' + pairKey(item)) && <span aria-label="В избранном">★</span>}
+              </button>
+            ))}
+          </div>
+  </>;
   return (
     <>
       <div className="market-toolbar">
@@ -416,15 +411,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
       {view === 'overview' && <div className="marketgrid">
         <section>
           <h2>Валютные пары</h2>
-          <input placeholder="Найти валюту" value={filter} onChange={e => setFilter(e.target.value)} />
-          <div className="pairlist">
-            {shown.map(item => (
-              <button key={pairKey(item)} className={pairKey(item) === pair ? 'chosen' : ''} onClick={() => selectPair(item)}>
-                <PairName {...item} />
-                {fav.includes(league + '|' + pairKey(item)) && <span aria-label="В избранном">★</span>}
-              </button>
-            ))}
-          </div>
+          {shelf}
         </section>
 
         <section>
@@ -471,31 +458,19 @@ export function MarketPage({host, token}: {host: string; token: string}) {
 
       {view === 'flip' && <section>
         <h2>Расчёт сделки</h2>
-        <div className="market-toolbar">
-          <select aria-label="Валютная пара для флипа" value={pair} onChange={e => {
-            const target = data?.pairs.find(item => pairKey(item) === e.target.value);
-            if (target) selectPair(target);
-          }}>
-            {!pair && <option value="">Выбери валютную пару</option>}
-            {pair && !data?.pairs.some(item => pairKey(item) === pair) &&
-              <option value={pair}>{name(selected[0])} / {name(selected[1])}</option>}
-            {data?.pairs.map(item => <option key={pairKey(item)} value={pairKey(item)}>
-              {name(item.base)} / {name(item.quote)}
-            </option>)}
-          </select>
+        {shelf}
+        <div className="deal-direction">
           <button disabled={!pair} onClick={reversePair}>⇄ Направление</button>
-          {pair && <PairName base={selected[rev ? 1 : 0]} quote={selected[rev ? 0 : 1]} />}
+
         </div>
         <div className="fields">
-          <label>Валюта покупки → продажи
-            <select value={flipMode} onChange={event => {
-              setFlipMode(event.target.value);
-              setValues(emptyTrade);
-            }}>
-              <option value="pair">Валюта выбранной пары</option>
-              {flipModes.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>
-          </label>
+          <fieldset className="deal-modes"><legend>Валюта покупки → продажи</legend>
+            <button aria-pressed={flipMode === 'pair'} onClick={() => {if (flipMode !== 'pair') {setFlipMode('pair'); setValues(emptyTrade);}}}>По паре</button>
+            {flipModes.map(item => <button key={item.id} title={item.label} aria-label={item.label} aria-pressed={flipMode === item.id}
+              onClick={() => {if (flipMode !== item.id) {setFlipMode(item.id); setValues(emptyTrade);}}}>
+              <CurrencyIcon id={item.currency[0]} /> → <CurrencyIcon id={item.currency[1]} />
+            </button>)}
+          </fieldset>
           {crossCurrency && <label>Курс · Exalted Orb за 1 Divine Orb
             <input inputMode="decimal" value={exaltedRate} onChange={event => {
               setExaltedRate(event.target.value);
@@ -584,3 +559,6 @@ export function MarketPage({host, token}: {host: string; token: string}) {
     </>
   );
 }
+
+
+
