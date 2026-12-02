@@ -1,0 +1,31 @@
+import type {Step} from './native';
+
+// Main progression for 0.5.5, adapted from Domistae's Vastiri to Dreadnought.
+export const actTwoRoute:Step[]=[
+ {name:'Войти в Vastiri Outskirts',zone:'Vastiri Outskirts',hint:'В лагере первого акта поговори с Hooded One и отправляйся на окраины Vastiri.'},
+ {name:'Подняться на караван',zone:'The Ardura Caravan',hint:'Победи Rathbreaker. Вернись к началу зоны, забери награду у Zarka и поднимись на караван.'},
+ {name:'Первый визит к воротам Halani',zone:'The Halani Gates',hint:'Поговори с Hooded One и Asala на караване. Выбери ворота Halani на карте пустыни.'},
+ {name:'Вернуться к Asala',zone:'The Ardura Caravan',hint:'Поговори с Asala у ворот, вернись на караван и продолжи диалог.'},
+ {name:'Войти в Mawdun Quarry',zone:'Mawdun Quarry',hint:'Выбери карьер на карте пустыни.'},
+ {name:'Войти в Mawdun Mine',zone:'Mawdun Mine',hint:'В карьере держись направления цепочки точек возрождения к шахте.'},
+ {name:'Вернуться с Risu',zone:'The Ardura Caravan',hint:'В шахте следуй по непрерывной ветке рельсов. Победи Rudja и освободи Risu перед возвратом.'},
+ {name:"Войти в Traitor’s Passage",zone:"Traitor's Passage",hint:'На караване поговори с Risu и Asala. Если подошёл порог оружия, проверь торговца сейчас.'},
+ {name:'Второй визит к воротам Halani',zone:'The Halani Gates',hint:'В проходе ветка с пергаментом ведёт к Balbala. Другая ветка выводит наверх к Halani. Balbala можно оставить на отдельную тренировку.'},
+ {name:'Вернуться после первой встречи с Jamanra',zone:'The Ardura Caravan',hint:'В Halani следуй по мостам, открывая ворота с Asala. После боя с Jamanra проверь выход и возвращайся на караван.'},
+ {name:'Войти в Mastodon Badlands',zone:'Mastodon Badlands',hint:'Сдай задания на караване. В этом варианте идём за бивнями перед Keth.'},
+ {name:'Войти в The Bone Pits',zone:'The Bone Pits',hint:'В Badlands ищи проход к Bone Pits. Трещины в земле ведут к Well of Souls, если нужен этот крюк.'},
+ {name:'Сдать бивни',zone:'The Ardura Caravan',hint:'Победи Iktab и Ekbab, подбери бивни. Если берёшь бонус алтаря, захвати Sun Clan Relic.'},
+ {name:'Войти в Keth',zone:'Keth',hint:'Сдай бивни Zarka и выбери Keth.'},
+ {name:'Войти в The Lost City',zone:'The Lost City',hint:'В Keth ищи Venom Pit у края зоны, если нужны очки за Kabala. Для алтаря возьми Kabala Clan Relic.'},
+ {name:'Войти в Buried Shrines',zone:'Buried Shrines',hint:'Найди переход из Lost City в Buried Shrines.'},
+ {name:'Сдать эссенцию воды',zone:'The Ardura Caravan',hint:'Спустись к Azarian. После боя используй угли, чтобы получить эссенцию воды, затем вернись к Zarka.'},
+ {name:'Войти в Valley of the Titans',zone:'Valley of the Titans',hint:'Сдай эссенцию и выбери Valley of the Titans.'},
+ {name:'Войти в The Titan Grotto',zone:'The Titan Grotto',hint:'Ищи печати возле голов титанов. Если собраны обе реликвии, по пути активируй алтарь.'},
+ {name:'Вернуться с Flame Ruby',zone:'The Ardura Caravan',hint:'Победи Zalmarath, подбери рубин и вернись на караван.'},
+ {name:'Войти в Deshar',zone:'Deshar',hint:'Поговори с Zarka и Asala. Перемести караван к Traitor’s Passage, протруби в рог на караване и выбери Deshar.'},
+ {name:'Войти в Path of Mourning',zone:'Path of Mourning',hint:'В Deshar найди Fallen Dekhara для очков. Если планируешь первое восхождение позже, проверь боковую площадку с грифами.'},
+ {name:'Войти в The Spires of Deshar',zone:'The Spires of Deshar',hint:'В Path of Mourning держи направление на выход по карте мира.'},
+ {name:'Вернуться к Asala после Tor Gul',zone:'The Ardura Caravan',hint:'В Spires активируй святилище сестёр Garukhan и победи Tor Gul. Вернись к Asala.'},
+ {name:'Войти на Dreadnought',zone:'Dreadnought',hint:'Сдай задания и при необходимости проверь сопротивление молнии, оружие и фласку. Выбери Dreadnought на карте.'},
+ {name:'Победить Jamanra',zone:'',hint:'Пройди до финальной арены и отметь финиш после победы над Jamanra.'},
+];

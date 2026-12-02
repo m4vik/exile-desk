@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Archive} from './store.ts';
+import {flip} from '../shared/market.ts';
+test('Архив сохраняет направление, лигу и пропущенные часы',()=>{
+ const a=new Archive(':memory:');const fixture={next_change_id:7200,markets:[{league:'A',market_pair:['X','Y'],volume_traded:{X:2,Y:10}},{league:'B',market_pair:['X','Y'],volume_traded:{X:4,Y:12}}]};
+ a.ingest(3600,fixture,7777);a.ingest(3600,fixture,8888);
+ a.ingest(10800,{...fixture,next_change_id:14400},15000);
+ assert.equal(a.market('A','X','Y').points.length,2);
+ assert.deepEqual(a.market('A','Y','X').points.map(p=>[p.hour,p.rate,p.baseVolume]),[[3600,.2,10],[10800,.2,10]]);
+ assert.equal(a.market('B','X','Y').points[0].rate,3);
+ assert.equal(a.ingest(14400,{next_change_id:14400,markets:[]},15000),false);a.db.close();
+});
+test('Флип — расходы, стресс, нулевой и неизвестный спрос',()=>{
+ const r=flip(8,10,100,20,10,35)!;
+ assert.equal(r.net,180);assert.equal(r.breakEven,8.2);assert.equal(r.stress,80);assert.equal(r.remaining,65);
+ assert.equal(flip(8,10,100,0,100,0)?.remaining,100);assert.equal(flip(8,10,100,0,100,null)?.remaining,null);assert.equal(flip(8,10,0,20,10,35),null);
+});
+test('Конвертер принимает десятичную запятую и учитывает обратный курс',async()=>{
+ const {convertAmount}=await import('../shared/market.ts');
+ assert.equal(convertAmount('2,5',8),20);
+ assert.equal(convertAmount('20',1/8),2.5);
+ for(const input of ['','-3','1,2.3','abc'])assert.equal(convertAmount(input,8),null);
+ assert.equal(convertAmount('1',0),null);
+});
+test('Карта изменений сравнивает только соседние часы одной лиги',()=>{
+ const archive=new Archive(':memory:');
+ for(const [hour,b] of [[3600,2],[7200,3],[14400,7]]){
+  archive.ingest(hour,{next_change_id:hour+3600,markets:[{league:'A',market_pair:['X','Y'],volume_traded:{X:1,Y:b}}]},hour+3600);
+  const pair=archive.market('A').pairs[0];assert.equal(pair.previousRate,hour===7200?2:null);
+ }
+ archive.db.close();
+});

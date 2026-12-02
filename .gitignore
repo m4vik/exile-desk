@@ -1,0 +1,10 @@
+node_modules/
+dist/
+market-data/
+src-tauri/target/
+src-tauri/gen/
+.env
+.env.*
+/PROJECT-HISTORY.md
+ExileDesk/*.exe
+ExileDesk/*.pdb

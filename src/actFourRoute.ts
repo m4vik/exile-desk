@@ -1,0 +1,30 @@
+import type {Step} from './native';
+
+// Island order adapted from Domistae's 0.5.5 route. Quest drops can differ by league.
+export const actFourRoute:Step[]=[
+ {name:'Добраться до Kingsmarch',zone:'Kingsmarch',hint:'После Doryani закончи диалоги третьего акта и отправляйся в Kingsmarch.'},
+ {name:'Отплыть на Whakapanu',zone:'Whakapanu Island',hint:'Поговори с Alva и Rog. Перед отплытием уточни, где искать Matiki и осколки оружия в твоей лиге.'},
+ {name:'Войти в Singing Caverns',zone:'Singing Caverns',hint:'На берегу проверь окаменевшего пирата, если собираешь карту для Runeseeker. Затем найди вход в пещеры.'},
+ {name:'Вернуться после Diamora',zone:'Kingsmarch',hint:'Победи Diamora и проверь квестовую добычу. Поговори с Hooded One перед возвращением.'},
+ {name:'Отплыть на Shrike Island',zone:'Shrike Island',hint:'Выбери остров у Makoru. Убежище и торговлю через Ange можно открыть отдельной остановкой.'},
+ {name:'Вернуться со Shrike Island',zone:'Kingsmarch',hint:'Проверь гнездо у тела Karui, если собираешь карту. Победи Scourge of the Skies и поговори с Hooded One.'},
+ {name:'Войти в Abandoned Prison',zone:'Abandoned Prison',hint:'Выбери тюрьму у Makoru.'},
+ {name:'Войти в Solitary Confinement',zone:'Solitary Confinement',hint:'Найди ключ часовни, если нужен бонус за Forael. Боковые комнаты можно пропустить. Продолжай в одиночную камеру.'},
+ {name:'Вернуться после The Prisoner',zone:'Kingsmarch',hint:'Победи The Prisoner, подбери квестовый предмет, если он выпал, и поговори с Hooded One.'},
+ {name:'Отплыть на Isle of Kin',zone:'Isle of Kin',hint:'Выбери Isle of Kin. Если твой этап с Matiki ещё открыт, проверь клетку по подсказке задания.'},
+ {name:'Войти в Volcanic Warrens',zone:'Volcanic Warrens',hint:'Для Runeseeker проверь тело моряка у берега. Затем ищи вход в Warrens, а Beast Pen оставь на потом, если камни не нужны.'},
+ {name:'Вернуться после Krutog',zone:'Kingsmarch',hint:'Победи Krutog и вернись на пристань.'},
+ {name:'Отплыть к Eye of Hinekora',zone:'Eye of Hinekora',hint:'Проверь, что Matiki освобождён, затем выбери Eye of Hinekora.'},
+ {name:'Войти в Halls of the Dead',zone:'Halls of the Dead',hint:'Найди Matiki у колодца. Пройди три испытания, затем двигайся в Halls of the Dead.'},
+ {name:'Войти в Trial of the Ancestors',zone:'Trial of the Ancestors',hint:'В Halls пройди испытание Ngakanu, выбери бонус и победи Yama.'},
+ {name:'Вернуться после Hinekora',zone:'Kingsmarch',hint:'Поговори с Navali и Hinekora, забери очки и возвращайся.'},
+ {name:'Отплыть к Kedge Bay',zone:'Kedge Bay',hint:'Выбери Kedge Bay. Если собираешь карту, проверь тайник на берегу.'},
+ {name:'Войти в Journey’s End',zone:"Journey's End",hint:'Доберись до перехода в Journey’s End, открой точку перехода и поговори с Tujen.'},
+ {name:'Вернуться с Verisium',zone:'Kingsmarch',hint:'Победи Captain Harlin, подбери Verisium и поговори с Freya. Вернись к Dannig за шипами.'},
+ {name:'Войти в Arastas',zone:'Arastas',hint:'Если нужны очки за Omniphobia, вернись к Freya с шипами и сдай награду Tujen. Runeseeker через Plunder’s Point можно сделать отдельным крюком. Затем выбери Arastas.'},
+ {name:'Войти в The Excavation',zone:'The Excavation',hint:'Следуй за Lorandis и сними защиту. На арене Torvian подведи его броски к жрецам, затем переходи в Excavation.'},
+ {name:'Вернуться после Benedictus',zone:'Kingsmarch',hint:'Победи Benedictus у кузницы и поговори с Hooded One перед возвратом.'},
+ {name:'Отплыть к Ngakanu',zone:'Ngakanu',hint:'Сдай задания на пристани и выбери Ngakanu у Makoru.'},
+ {name:'Войти в Heart of the Tribe',zone:'Heart of the Tribe',hint:'Держись сюжетного пути к поселению. Побочные бои можно оставить на потом.'},
+ {name:'Победить Tavakai',zone:'',hint:'Победи Tavakai и отметь финиш. После разговора вернись к Hooded One для перехода дальше.'},
+];

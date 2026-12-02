@@ -1,0 +1,55 @@
+import {TradeSearch} from './tradeSearch';
+import {CraftSimulator} from './craftSimulator';
+import {PobGearPanel} from './pobGear';
+import {ItemComparison} from './itemComparison';
+import {SearchBuilder} from './searchBuilder';
+import {CraftBudget} from './craftBudget';
+import type {BudgetRow} from './craftBudget';
+import {craftTimestamp,importedStep,youtubeVideoId} from './craftVideo';
+import {Checklist} from './checklist';
+import {Stash} from './stash';
+import vendorPresets from './vendor-presets.json';
+import {Appraisal} from './appraisal';
+import React,{useEffect,useState} from 'react';
+import {call,read,write} from './native';
+type Guide={title:string;source:string;steps:string[];pos:number;materials:string;budget?:BudgetRow[];branchFrom?:{title:string;step:number}};
+function blank():Guide{return {title:'',source:'',steps:[],pos:0,materials:''}}
+export function Library({craft,host,token}:{craft:boolean;host:string;token:string}){
+ const [guides,setGuides]=useState<Guide[]>([]),[g,setG]=useState<Guide>(blank),[selected,select]=useState(-1);
+ const [note,setNote]=useState(''),[list,setList]=useState<Record<string,string>>({}),[key,setKey]=useState(''),[value,setValue]=useState(''),[msg,setMsg]=useState('');
+ const [legacy,setLegacy]=useState<Record<string,string>>({}),[entry,setEntry]=useState('');
+ const guard=(fn:()=>Promise<void>)=>{setMsg('');void fn().catch(e=>setMsg(String(e)))};
+ useEffect(()=>{guard(async()=>{setGuides(await read('guides',[]));setNote(await read('notes',''));setList({...vendorPresets,...await read<Record<string,string>>('presets',{})});setLegacy(await read('legacy-files',{}))})},[]);
+ async function save(guide:Guide){
+   if(!guide.title.trim()||!guide.steps.some(s=>s.trim()))throw Error('Нужны название и хотя бы один шаг');
+   const items=[...guides];const i=selected>=0?selected:items.length;items[i]=guide;await write('guides',items);setGuides(items);setG(guide);select(i);setMsg('Сохранено');
+ }
+ function branch(){
+  select(-1);setG({...g,title:g.title+" — вариант",branchFrom:{title:g.title,step:g.pos+1}});setMsg("Вариант открыт. Нажми «Сохранить», чтобы добавить отдельный рецепт.");
+ }
+ const videoId=youtubeVideoId(g.source),seconds=craftTimestamp(g.steps[g.pos]??'');
+ return <>{msg&&<p role="status">{msg}</p>}{craft?<><section><div className="sectionhead"><h2>Мои рецепты</h2><button onClick={()=>{select(-1);setG(blank())}}>Новый рецепт</button></div>
+ <select value={selected} onChange={e=>{const i=Number(e.target.value);select(i);setG(i<0?blank():guides[i])}}><option value="-1">Новый рецепт</option>{guides.map((v,i)=><option key={i} value={i}>{v.title}</option>)}</select>
+ <label>Название<input value={g.title} onChange={e=>setG({...g,title:e.target.value})}/></label><label>Источник<input value={g.source} onChange={e=>setG({...g,source:e.target.value})}/></label><label>Материалы<textarea value={g.materials} onChange={e=>setG({...g,materials:e.target.value})}/></label>
+ <label>Шаги · по одному на строку, таймкод в начале строки, например 02:35<textarea rows={5} value={g.steps.join('\n')} onChange={e=>setG({...g,steps:e.target.value.split('\n'),pos:0})}/></label><div className="actions"><button className="primary" onClick={()=>guard(()=>save(g))}>Сохранить</button>
+ <label className="file">Импорт JSON<input type="file" accept=".json" onChange={e=>{const file=e.target.files?.[0];if(!file)return;guard(async()=>{const raw=JSON.parse(await file.text());if(typeof raw.title!=='string'||!Array.isArray(raw.steps)||!raw.steps.length)throw Error('Неверный формат рецепта');
+ const steps=raw.steps.map((s:unknown)=>{if(typeof s==='string')return s;if(s&&typeof s==='object'&&'text' in s&&typeof s.text==='string')return importedStep(s.text,'time' in s?s.time:undefined);throw Error('Неверный шаг')});select(-1);setG({title:raw.title,steps,source:String(raw.source??''),materials:String(raw.materials??''),pos:0});setMsg('Рецепт открыт. Сохрани его в библиотеку.')})}}/></label></div></section>
+ <CraftSimulator/>
+ <CraftBudget host={host} token={token} key={selected+":"+String(g.branchFrom?.step??0)} rows={g.budget??[]} onChange={budget=>setG({...g,budget})}/>
+ {g.steps.length>0&&<section><small>Текущий шаг</small>{g.branchFrom&&<p>Вариант рецепта «{g.branchFrom.title}» с шага {g.branchFrom.step}</p>}<h2>{g.steps[g.pos]}</h2>{videoId&&seconds!==null&&<div className="actions"><button onClick={()=>guard(()=>call<void>("open_craft_video",{videoId,seconds}))}>Открыть видео на этом шаге ↗</button></div>}<select aria-label="Перейти к шагу" value={g.pos} onChange={e=>guard(()=>save({...g,pos:Number(e.target.value)}))}>{g.steps.map((_,i)=><option value={i} key={i}>Шаг {i+1} / {g.steps.length}</option>)}</select> <button disabled={g.pos>=g.steps.length-1} onClick={()=>guard(()=>save({...g,pos:g.pos+1}))}>Далее</button> <button disabled={selected<0} onClick={branch}>Создать вариант с этого шага</button></section>}</>:<>
+ <Checklist/><section><h2>Заметки</h2><textarea rows={5} value={note} onChange={e=>setNote(e.target.value)}/><button onClick={()=>guard(async()=>{await write('notes',note);setMsg('Заметка сохранена')})}>Сохранить заметку</button></section>
+ <SearchBuilder onUse={setValue}/><section><h2>Поисковые пресеты</h2><div className="actions">{Object.keys(list).map(k=><button key={k} onClick={()=>{setKey(k);setValue(list[k])}}>{k}</button>)}</div><label>Название<input value={key} onChange={e=>setKey(e.target.value)}/></label><label>Строка для игрового поиска<input value={value} onChange={e=>setValue(e.target.value)}/></label>
+ <button disabled={!key.trim()||!value.trim()} onClick={()=>guard(async()=>{const v={...list,[key.trim()]:value};await write('presets',v);setList(v);setMsg('Пресет сохранён')})}>Сохранить</button> <button disabled={!value} onClick={()=>guard(async()=>{await navigator.clipboard.writeText(value);setMsg('Скопировано')})}>Копировать</button></section>
+ {Object.keys(legacy).length>0&&<section><h2>Архив прежней версии</h2><select value={entry} onChange={e=>setEntry(e.target.value)}><option value="">Выбери запись</option>{Object.keys(legacy).map(k=><option key={k}>{k}</option>)}</select><pre>{legacy[entry]}</pre></section>}</>}</>
+}
+export function Items({host,token}:{host:string;token:string}){
+ const [raw,setRaw]=useState(''),[pin,setPin]=useState(''),[recent,setRecent]=useState<string[]>([]),[msg,setMsg]=useState('');
+ useEffect(()=>{read<string[]>('item-history',[]).then(setRecent).catch(e=>setMsg(String(e)))},[]);
+ function card(input:string){
+   const sections=input.trim().split(/\r?\n-{4,}\r?\n/);
+   const header=sections[0].split(/\r?\n/);return <article><small>{header.filter(s=>s.includes(':')).join('　')}</small><h2>{header.filter(s=>!s.includes(':')).join(' · ')}</h2>
+   {sections.slice(1).map((s,i)=><pre key={i}>{s}</pre>)}</article>
+ }
+ return <><section><h2>Текст предмета</h2><textarea rows={5} placeholder="Скопируй предмет в игре и вставь сюда" value={raw} onChange={e=>setRaw(e.target.value)}/><div className="actions"><button disabled={!raw.trim()} onClick={()=>setPin(raw)}>Закрепить для сравнения</button>
+ <button disabled={!raw.trim()} onClick={()=>{const next=[raw,...recent.filter(x=>x!==raw)].slice(0,10);write('item-history',next).then(()=>setRecent(next)).catch(e=>setMsg(String(e)))}}>В историю</button></div>{msg}</section><TradeSearch raw={raw}/><PobGearPanel candidate={raw}/><Stash host={host} token={token}/><Appraisal host={host} token={token} raw={raw}/><div className="marketgrid">{raw.trim()&&card(raw)}{pin&&card(pin)}</div>{pin&&raw.trim()&&<ItemComparison baseline={pin} candidate={raw}/>}{recent.length>0&&<section><h2>История</h2>{recent.map((r,i)=><button key={i} onClick={()=>setRaw(r)}>{r.split(/\r?\n/).filter(l=>!l.includes(':'))[0]||'Предмет'}</button>)}</section>}</>
+}
