@@ -1,5 +1,7 @@
 import React, {useState} from 'react';
+import {classifyStepKind, detectStepAct, ACT_META} from '../shared/campaignTracker';
 import {displayZone} from './actOneRoute';
+import {StepKindIcon} from './gameIcons';
 import {HudPresets} from './hudPresets';
 import {HudStepHint} from './hudStepHint';
 import {clock, type Run, type Step} from './native';
@@ -8,6 +10,7 @@ export function FloatingHudPreview({
   elapsed,
   deltaText,
   current,
+  nextStep,
   run,
   zone,
   edit,
@@ -19,6 +22,7 @@ export function FloatingHudPreview({
   elapsed: number;
   deltaText: string;
   current?: Step;
+  nextStep?: Step;
   run?: Run;
   zone: string;
   edit: boolean;
@@ -48,6 +52,13 @@ export function FloatingHudPreview({
     setDragging(null);
   }
 
+  const totalSteps = run?.steps.length ?? 0;
+  const doneSteps = run?.times.length ?? 0;
+  const pct = totalSteps ? Math.min(100, Math.round((doneSteps / totalSteps) * 100)) : 0;
+  const actLabel = current ? ACT_META[detectStepAct(current)].shortLabel : 'HUD';
+  const kind = current ? classifyStepKind(current) : 'zone';
+  const simTarget = current?.zone || nextStep?.zone || '';
+
   return (
     <div
       className="hud hud-floating"
@@ -58,24 +69,43 @@ export function FloatingHudPreview({
       role="region"
       aria-label="Игровой HUD Exile Desk"
     >
+      <div className="hud-progress-rail">
+        <div className="hud-progress-fill" style={{width: `${pct}%`}} />
+      </div>
+
       <div className="hudtop">
-        <b>EXILE DESK HUD</b>
-        <span>{edit ? 'Режим настройки' : displayZone(zone) || 'Оверлей'}</span>
+        <b>{actLabel} · EXILE DESK</b>
+        <span>{edit ? 'Настройка' : displayZone(zone) || (totalSteps ? `${doneSteps}/${totalSteps}` : 'Оверлей')}</span>
       </div>
+
       <div className="hudtime">
-        {clock(elapsed)} <small>{deltaText}</small>
+        <span>{clock(elapsed)}</span>
+        {deltaText && <small className={deltaText.startsWith('−') ? 'delta-pos' : 'delta-neg'}>{deltaText}</small>}
       </div>
-      <strong>{current?.name || (run?.finished ? 'Финиш' : 'Ожидание старта')}</strong>
+
+      <div className="hud-current-row">
+        <StepKindIcon kind={kind} size={17} />
+        <strong>{current?.name || (run?.finished ? 'Финиш!' : 'Ожидание входа в зону')}</strong>
+      </div>
+
       <HudStepHint hint={current?.hint} />
+
+      {nextStep && !run?.finished && (
+        <div className="hud-next-line">
+          <span>Далее →</span>
+          <span>{nextStep.name}</span>
+        </div>
+      )}
+
       <div className="hud-controls">
-        {run?.running && (
-          <button type="button" className="primary" onClick={onSplit}>
-            Сплит
+        {run?.running && simTarget && (
+          <button type="button" className="primary" onClick={() => onSimulateZone(simTarget)}>
+            → {simTarget}
           </button>
         )}
-        {run?.running && current?.zone && (
-          <button type="button" onClick={() => onSimulateZone(current.zone)}>
-            Тест зоны → {current.zone}
+        {run?.running && (
+          <button type="button" onClick={onSplit}>
+            Сплит
           </button>
         )}
         <button type="button" onClick={onToggleEdit}>

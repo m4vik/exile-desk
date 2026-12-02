@@ -21,8 +21,14 @@ impl Engine {
  fn snapshot(&self)->Run{let mut r=self.run.clone();r.elapsed=self.elapsed();r}
  fn save(&self)->Result<(),String>{put(&self.db,"run",&serde_json::to_string(&self.snapshot()).map_err(err)?)}
  fn split(&mut self)->Result<(),String>{
-   if !self.run.running{return Ok(())}let mut next=self.snapshot();next.times.push(next.elapsed);
-   if next.times.len()==next.steps.len(){next.finished=true;next.running=false;}
+   let idx=self.run.times.len();
+   self.split_to(idx)
+ }
+ fn split_to(&mut self,target_idx:usize)->Result<(),String>{
+   if !self.run.running||target_idx<self.run.times.len()||target_idx>=self.run.steps.len(){return Ok(())}
+   let mut next=self.snapshot();
+   while next.times.len()<=target_idx{next.times.push(next.elapsed);}
+   if next.times.len()>=next.steps.len(){next.finished=true;next.running=false;}
    let data=serde_json::to_string(&next).map_err(err)?;let tx=self.db.transaction().map_err(err)?;
    if next.finished{tx.execute("INSERT INTO history(data) VALUES(?)",[&data]).map_err(err)?;}
    put(&tx,"run",&data)?;tx.commit().map_err(err)?;
@@ -61,6 +67,26 @@ type Shared=Mutex<Engine>;
  "reset"=>{e.run=Run::default();e.since=None}, _=>{} }
  e.save()?;drop(e);app.emit("changed",()).map_err(err)
 }
+fn find_default_client_log()->Option<String>{
+ let candidates=[
+  r"C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2\logs\Client.txt",
+  r"C:\Program Files (x86)\Steam\steamapps\common\Path of Exile 2\logs\Client.txt",
+  r"D:\SteamLibrary\steamapps\common\Path of Exile 2\logs\Client.txt",
+  r"E:\SteamLibrary\steamapps\common\Path of Exile 2\logs\Client.txt",
+  r"F:\SteamLibrary\steamapps\common\Path of Exile 2\logs\Client.txt",
+  r"D:\Games\Path of Exile 2\logs\Client.txt",
+  r"C:\Program Files\Epic Games\PathOfExile2\logs\Client.txt",
+ ];
+ candidates.iter().find(|p|std::path::Path::new(p).is_file()).map(|p|(*p).to_string())
+}
+#[tauri::command] fn detect_client_log(app:tauri::AppHandle,state:State<Shared>)->Result<String,String>{
+ let found=find_default_client_log().ok_or("Client.txt не найден в стандартных папках PoE 2. Укажи путь в Настройках.")?;
+ let mut e=state.lock().map_err(err)?;
+ let (offset,zone)=log_tail(std::path::Path::new(&found)).map_err(err)?;
+ put(&e.db,"log",&found)?;e.log=found.clone();e.offset=offset;e.zone=zone;e.log_error=None;e.pending.clear();
+ drop(e);app.emit("changed",()).map_err(err)?;
+ Ok(found)
+}
 #[tauri::command] fn set_log(app:tauri::AppHandle,state:State<Shared>,path:String)->Result<(),String>{let mut e=state.lock().map_err(err)?;
  let p=PathBuf::from(&path);if !p.file_name().is_some_and(|n|n.eq_ignore_ascii_case("Client.txt")){return Err("Выбери файл Client.txt".into())}
  let (offset,zone)=log_tail(&p).map_err(err)?;
@@ -98,7 +124,25 @@ fn poll(e:&mut Engine)->Result<bool,String>{
  e.offset+=n as u64;e.pending.extend(buf);let Some(end)=e.pending.iter().rposition(|x|*x==b'\n')else{return Ok(false)};
  let lines=e.pending.drain(..=end).collect::<Vec<_>>();let mut changed=false;
  for line in String::from_utf8_lossy(&lines).lines(){if let Some(z)=parse_zone(line){e.zone=z.to_owned();changed=true;
- if e.run.running && e.run.steps.get(e.run.times.len()).is_some_and(|s|zones::matches(&s.zone,z)){e.split()?}}}
+ if e.run.running{
+  let step_zones:Vec<&str>=e.run.steps.iter().map(|s|s.zone.as_str()).collect();
+  if let Some(target)=zones::resolve_advance(&step_zones,e.run.times.len(),z){e.split_to(target)?;}
+ }else if e.run.steps.is_empty()||e.run.finished{
+  // Auto-start saved campaign route when player enters starting zone (Exile UI behavior)
+  if let Ok(Some(saved_raw))=get(&e.db,"route"){
+   if let Ok(saved)=serde_json::from_str::<serde_json::Value>(&saved_raw){
+    if let (Some(build_name),Ok(saved_steps))=(saved["build"].as_str(),serde_json::from_value::<Vec<Step>>(saved["steps"].clone())){
+     if !saved_steps.is_empty()&&(zones::matches(&saved_steps[0].zone,z)||zones::matches("The Riverbank",z)){
+      e.run=Run{build:build_name.to_owned(),steps:saved_steps,running:true,..Default::default()};
+      e.since=Some(Instant::now());
+      let step_zones:Vec<&str>=e.run.steps.iter().map(|s|s.zone.as_str()).collect();
+      if let Some(target)=zones::resolve_advance(&step_zones,0,z){e.split_to(target)?;}
+      e.save()?;
+     }
+    }
+   }
+  }
+ }}}
  Ok(changed)
 }
 #[tauri::command] fn hud(app:tauri::AppHandle,state:State<Shared>,mode:String)->Result<(),String>{
@@ -150,7 +194,13 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
  db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT);CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,data TEXT);")?;
  if let Some(local)=std::env::var_os("LOCALAPPDATA").filter(|_|isolated.is_none()){legacy::import(&mut db,&PathBuf::from(local).join("ExileDesk"))?;}
  let mut run:Run=get(&db,"run")?.and_then(|s|serde_json::from_str(&s).ok()).unwrap_or_default();run.running=false;
- let log=get(&db,"log")?.unwrap_or_default();
+ let mut log=get(&db,"log")?.unwrap_or_default();
+ if log.is_empty(){
+  if let Some(detected)=find_default_client_log(){
+   let _=put(&db,"log",&detected);
+   log=detected;
+  }
+ }
  let connection=get(&db,"connection")?.and_then(|value|serde_json::from_str::<serde_json::Value>(&value).ok());
  let market_host=connection.as_ref().and_then(|value|value["host"].as_str()).unwrap_or("http://127.0.0.1:4178");
  app.manage(market_process::LocalMarket::start(&app.path().resource_dir()?,&dir,market_host));
@@ -176,4 +226,4 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
    if w.label()=="overlay"{api.prevent_close();let _=overlay::open_overlay(w.app_handle().clone(),"hide".into());}
   }
  })
- .invoke_handler(tauri::generate_handler![data_get,data_set,compare_set_craft_library,status,history,action,set_log,hud,open_craft_video,trade_link,overlay::open_overlay,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey]).run(tauri::generate_context!()).expect("Exile Desk");}
+ .invoke_handler(tauri::generate_handler![data_get,data_set,compare_set_craft_library,status,history,action,detect_client_log,set_log,hud,open_craft_video,trade_link,overlay::open_overlay,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey]).run(tauri::generate_context!()).expect("Exile Desk");}

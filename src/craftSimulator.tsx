@@ -17,9 +17,29 @@ import {
   CRAFT_MECHANICS_VERSION, MAX_CRAFT_EXPORT_BYTES, findCraftRecipeStep, readCraftProject, sameCraftRecipeStep, writeCraftProject,
   type CraftLibrary, type CraftProject, type CraftRecipeStep, type CraftStep, type SavedCraftProject,
 } from '../shared/craftProject';
+import {CurrencyIcon} from './currencyArt';
 import {call, read} from './native';
 
 const LIBRARY_KEY = 'craft-project-library-v1';
+
+const OPERATION_ICONS: Record<Operation, {icon: string; short: string}> = {
+  transmute: {icon: 'transmute', short: 'Transmute'},
+  alchemy: {icon: 'alch', short: 'Alchemy'},
+  augment: {icon: 'augment', short: 'Augment'},
+  regal: {icon: 'regal', short: 'Regal'},
+  exalt: {icon: 'exalted', short: 'Exalted'},
+  annul: {icon: 'annul', short: 'Annul'},
+  chaos: {icon: 'chaos', short: 'Chaos'},
+  omen_whittling: {icon: 'whittling', short: 'Whittling'},
+  omen_sinistral_exalt: {icon: 'whittling', short: '+Префикс'},
+  omen_dextral_exalt: {icon: 'whittling', short: '+Суффикс'},
+  omen_sinistral_annul: {icon: 'whittling', short: '−Префикс'},
+  omen_dextral_annul: {icon: 'whittling', short: '−Суффикс'},
+  essence: {icon: 'essence', short: 'Essence'},
+  perfect_essence: {icon: 'essence', short: 'Perf. Ess.'},
+  artificer: {icon: 'artificers', short: 'Artificer'},
+  vaal: {icon: 'vaal', short: 'Vaal Orb'},
+};
 
 async function loadLibrary(): Promise<{state: CraftLibrary; raw: string | null}> {
   const raw = await call<string | null>('data_get', {key: LIBRARY_KEY});
@@ -563,6 +583,33 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
                 </table>
               )}
 
+              <div className="orb-bench" role="radiogroup" aria-label="Выбор валюты для крафта">
+                {(Object.entries(OPERATIONS) as Array<[Operation, string]>).map(([id, label]) => {
+                  const meta = OPERATION_ICONS[id];
+                  const activeOp = operation === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="radio"
+                      aria-checked={activeOp}
+                      title={label}
+                      className={`orb-btn ${activeOp ? 'on' : ''}`}
+                      onClick={() => {
+                        setOperation(id);
+                        setAttemptCost('');
+                        setVaalOutcome('');
+                        setSide('');
+                      }}
+                    >
+                      <CurrencyIcon id={meta.icon} size={30} />
+                      <span>{meta.short}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <small className="muted">{OPERATIONS[operation]}</small>
+
               <div className="fields">
                 <label>
                   Ветка истории
@@ -589,21 +636,6 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
                     {branch.steps.map((s, i) => (
                       <option key={i} value={i}>
                         {i} · {s.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label>
-                  Операция / Валюта
-                  <select value={operation} onChange={e => {
-                    setOperation(e.target.value as Operation);
-                    setAttemptCost('');
-                    setVaalOutcome('');
-                    setSide('');
-                  }}>
-                    {Object.entries(OPERATIONS).map(([id, label]) => (
-                      <option key={id} value={id}>
-                        {label}
                       </option>
                     ))}
                   </select>

@@ -1,7 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 import {emit as tauriEmit, listen as tauriListen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
-import {zoneMatches} from '../shared/campaignZoneMatch';
+import {parseClientLogLine, resolveZoneAdvance, shouldAutoStart} from '../shared/campaignTracker';
 
 export type Step = {name: string; zone: string; hint: string};
 export type Run = {build: string; steps: Step[]; times: number[]; elapsed: number; running: boolean; finished: boolean};
@@ -98,10 +98,15 @@ function emitLocal(event: string): void {
   bus.dispatchEvent(new CustomEvent(event));
 }
 
-function webSplit(): void {
+function webSplitTo(targetIdx: number): void {
   if (!webEngine.run.running) return;
+  if (targetIdx < webEngine.run.times.length || targetIdx >= webEngine.run.steps.length) return;
   const next = webSnapshotRun();
-  next.times = [...next.times, next.elapsed];
+  const times = [...next.times];
+  while (times.length <= targetIdx) {
+    times.push(next.elapsed);
+  }
+  next.times = times;
   if (next.times.length >= next.steps.length) {
     next.finished = true;
     next.running = false;
@@ -110,6 +115,107 @@ function webSplit(): void {
   webEngine.run = next;
   webEngine.since = next.running ? performance.now() : null;
   saveWebRun();
+}
+
+function webSplit(): void {
+  webSplitTo(webEngine.run.times.length);
+}
+
+function webHandleZoneEvent(zone: string): void {
+  const clean = zone.trim();
+  if (!clean) return;
+  webEngine.zone = clean;
+
+  if (webEngine.run.running) {
+    const target = resolveZoneAdvance(webEngine.run.steps, webEngine.run.times.length, clean);
+    if (target !== null) {
+      webSplitTo(target);
+    }
+  } else if (webEngine.run.steps.length === 0 || webEngine.run.finished) {
+    // Exile UI-style auto-start when entering the opening zone of the saved campaign route
+    const savedRaw = loadRaw('route');
+    if (savedRaw) {
+      try {
+        const saved = JSON.parse(savedRaw) as {build?: string; steps?: Step[]};
+        if (saved.steps?.length && shouldAutoStart(saved.steps, clean)) {
+          webEngine.run = {
+            build: saved.build || 'Кампания PoE 2',
+            steps: saved.steps,
+            times: [],
+            elapsed: 0,
+            running: true,
+            finished: false,
+          };
+          webEngine.since = performance.now();
+          const target = resolveZoneAdvance(saved.steps, 0, clean);
+          if (target !== null) webSplitTo(target);
+          saveWebRun();
+        }
+      } catch {
+        // ignore invalid route payload
+      }
+    }
+  }
+
+  emitLocal('changed');
+}
+
+// Optional live browser Client.txt watcher via File System Access API
+let browserLogTimer: number | null = null;
+let browserLogOffset = 0;
+
+export function stopBrowserClientLogWatcher(): void {
+  if (browserLogTimer !== null) {
+    window.clearInterval(browserLogTimer);
+    browserLogTimer = null;
+  }
+}
+
+export async function attachBrowserClientLogFile(): Promise<string> {
+  const picker = (window as unknown as {
+    showOpenFilePicker?: (opts: unknown) => Promise<Array<{name: string; getFile: () => Promise<File>}>>;
+  }).showOpenFilePicker;
+  if (!picker) {
+    throw Error('Твой браузер не поддерживает прямое чтение Client.txt. В Windows-приложении Exile Desk файл находится автоматически.');
+  }
+  const [handle] = await picker({
+    multiple: false,
+    types: [{description: 'Path of Exile 2 Client.txt', accept: {'text/plain': ['.txt']}}],
+  });
+  if (!handle.name.toLowerCase().endsWith('client.txt')) {
+    throw Error('Выбери файл Client.txt из папки logs игры.');
+  }
+  stopBrowserClientLogWatcher();
+  const initialFile = await handle.getFile();
+  browserLogOffset = initialFile.size;
+  const tailSlice = initialFile.slice(Math.max(0, initialFile.size - 65536));
+  const tailText = await tailSlice.text();
+  const lines = tailText.split(/\r?\n/).reverse();
+  const lastZone = lines.map(parseClientLogLine).find((z): z is string => !!z);
+  webEngine.log = handle.name + ' (живой мониторинг)';
+  webEngine.logError = null;
+  if (lastZone) webEngine.zone = lastZone;
+  saveRaw('log', webEngine.log);
+  emitLocal('changed');
+
+  browserLogTimer = window.setInterval(async () => {
+    try {
+      const file = await handle.getFile();
+      if (file.size < browserLogOffset) browserLogOffset = 0;
+      if (file.size === browserLogOffset) return;
+      const chunk = await file.slice(browserLogOffset, Math.min(file.size, browserLogOffset + 262144)).text();
+      browserLogOffset = Math.min(file.size, browserLogOffset + 262144);
+      for (const line of chunk.split(/\r?\n/)) {
+        const z = parseClientLogLine(line);
+        if (z) webHandleZoneEvent(z);
+      }
+    } catch (e) {
+      webEngine.logError = e instanceof Error ? e.message : String(e);
+      emitLocal('changed');
+    }
+  }, 750);
+
+  return webEngine.log;
 }
 
 async function webInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -178,15 +284,11 @@ async function webInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Pr
       return undefined as T;
     }
     case 'simulate_zone': {
-      const zone = String(args.zone ?? '').trim();
-      if (!zone) return undefined as T;
-      webEngine.zone = zone;
-      const expected = webEngine.run.steps[webEngine.run.times.length];
-      if (webEngine.run.running && expected && zoneMatches(expected.zone, zone)) {
-        webSplit();
-      }
-      emitLocal('changed');
+      webHandleZoneEvent(String(args.zone ?? ''));
       return undefined as T;
+    }
+    case 'detect_client_log': {
+      return (await attachBrowserClientLogFile()) as T;
     }
     case 'set_log': {
       const path = String(args.path ?? '').trim();

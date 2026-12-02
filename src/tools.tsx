@@ -7,6 +7,7 @@ import {CraftBudget} from './craftBudget';
 import type {BudgetRow} from './craftBudget';
 import {craftTimestamp,importedStep,youtubeVideoId} from './craftVideo';
 import {Checklist} from './checklist';
+import {CurrencyIcon} from './currencyArt';
 import {Stash} from './stash';
 import vendorPresets from './vendor-presets.json';
 import {Appraisal} from './appraisal';
@@ -20,6 +21,7 @@ export function Library({craft,host,token}:{craft:boolean;host:string;token:stri
  const [note,setNote]=useState(''),[list,setList]=useState<Record<string,string>>({}),[key,setKey]=useState(''),[value,setValue]=useState(''),[msg,setMsg]=useState('');
  const [legacy,setLegacy]=useState<Record<string,string>>({}),[entry,setEntry]=useState('');
  const [craftJump,setCraftJump]=useState<CraftRecipeStep>();
+ const [craftTab,setCraftTab]=useState<'sim'|'budget'|'recipes'>('sim');
  const guard=(fn:()=>Promise<void>)=>{setMsg('');void fn().catch(e=>setMsg(String(e)))};
  useEffect(()=>{guard(async()=>{setGuides(await read('guides',[]));setNote(await read('notes',''));setList({...vendorPresets,...await read<Record<string,string>>('presets',{})});setLegacy(await read('legacy-files',{}))})},[]);
  async function save(guide:Guide){
@@ -33,15 +35,27 @@ export function Library({craft,host,token}:{craft:boolean;host:string;token:stri
  const savedGuide=guides[selected];
  const stepText=savedGuide?.steps[g.pos];
  const recipeStep=savedGuide&&stepText?.trim() ? {title:savedGuide.title,position:g.pos,text:stepText} : undefined;
- return <>{msg&&<p role="status">{msg}</p>}{craft?<><section><div className="sectionhead"><h2>Мои рецепты</h2><button onClick={()=>{select(-1);setG(blank())}}>Новый рецепт</button></div>
+ return <>{msg&&<p role="status">{msg}</p>}{craft?<>
+ <div className="market-views" role="tablist" aria-label="Разделы крафта">
+   <button type="button" aria-pressed={craftTab==='sim'} onClick={()=>setCraftTab('sim')}>
+     <CurrencyIcon id="regal" size={20}/> Симулятор и верстак орбов
+   </button>
+   <button type="button" aria-pressed={craftTab==='budget'} onClick={()=>setCraftTab('budget')}>
+     <CurrencyIcon id="divine" size={20}/> Смета материалов
+   </button>
+   <button type="button" aria-pressed={craftTab==='recipes'} onClick={()=>setCraftTab('recipes')}>
+     <CurrencyIcon id="alchemy" size={20}/> Мои рецепты{guides.length?` (${guides.length})`:''}
+   </button>
+ </div>
+ {craftTab==='sim'&&<CraftSimulator recipe={recipeStep} jump={craftJump}/>}
+ {craftTab==='budget'&&<CraftBudget host={host} token={token} key={selected+":"+String(g.branchFrom?.step??0)} rows={g.budget??[]} onChange={budget=>setG({...g,budget})}/>}
+ {craftTab==='recipes'&&<><section><div className="sectionhead"><h2>Мои рецепты</h2><button onClick={()=>{select(-1);setG(blank())}}>Новый рецепт</button></div>
  <select value={selected} onChange={e=>{const i=Number(e.target.value);select(i);setG(i<0?blank():guides[i])}}><option value="-1">Новый рецепт</option>{guides.map((v,i)=><option key={i} value={i}>{v.title}</option>)}</select>
  <label>Название<input value={g.title} onChange={e=>setG({...g,title:e.target.value})}/></label><label>Источник<input value={g.source} onChange={e=>setG({...g,source:e.target.value})}/></label><label>Материалы<textarea value={g.materials} onChange={e=>setG({...g,materials:e.target.value})}/></label>
  <label>Шаги · по одному на строку, таймкод в начале строки, например 02:35<textarea rows={5} value={g.steps.join('\n')} onChange={e=>setG({...g,steps:e.target.value.split('\n'),pos:0})}/></label><div className="actions"><button className="primary" onClick={()=>guard(()=>save(g))}>Сохранить</button>
  <label className="file">Импорт JSON<input type="file" accept=".json" onChange={e=>{const file=e.target.files?.[0];if(!file)return;guard(async()=>{const raw=JSON.parse(await file.text());if(typeof raw.title!=='string'||!Array.isArray(raw.steps)||!raw.steps.length)throw Error('Неверный формат рецепта');
  const steps=raw.steps.map((s:unknown)=>{if(typeof s==='string')return s;if(s&&typeof s==='object'&&'text' in s&&typeof s.text==='string')return importedStep(s.text,'time' in s?s.time:undefined);throw Error('Неверный шаг')});select(-1);setG({title:raw.title,steps,source:String(raw.source??''),materials:String(raw.materials??''),pos:0});setMsg('Рецепт открыт. Сохрани его в библиотеку.')})}}/></label></div></section>
- <CraftBudget host={host} token={token} key={selected+":"+String(g.branchFrom?.step??0)} rows={g.budget??[]} onChange={budget=>setG({...g,budget})}/>
- {g.steps.length>0&&<section><small>Текущий шаг</small>{g.branchFrom&&<p>Вариант рецепта «{g.branchFrom.title}» с шага {g.branchFrom.step}</p>}<h2>{g.steps[g.pos]}</h2>{videoId&&seconds!==null&&<div className="actions"><button onClick={()=>guard(()=>call<void>("open_craft_video",{videoId,seconds}))}>Открыть видео на этом шаге ↗</button></div>}<select aria-label="Перейти к шагу" value={g.pos} onChange={e=>guard(()=>save({...g,pos:Number(e.target.value)}))}>{g.steps.map((_,i)=><option value={i} key={i}>Шаг {i+1} / {g.steps.length}</option>)}</select> <button disabled={g.pos>=g.steps.length-1} onClick={()=>guard(()=>save({...g,pos:g.pos+1}))}>Далее</button> <button disabled={selected<0} onClick={branch}>Создать вариант с этого шага</button> {recipeStep&&<button onClick={()=>setCraftJump({...recipeStep})}>Открыть состояние в симуляторе</button>}</section>}
- <CraftSimulator recipe={recipeStep} jump={craftJump}/>
+ {g.steps.length>0&&<section><small>Текущий шаг</small>{g.branchFrom&&<p>Вариант рецепта «{g.branchFrom.title}» с шага {g.branchFrom.step}</p>}<h2>{g.steps[g.pos]}</h2>{videoId&&seconds!==null&&<div className="actions"><button onClick={()=>guard(()=>call<void>("open_craft_video",{videoId,seconds}))}>Открыть видео на этом шаге ↗</button></div>}<select aria-label="Перейти к шагу" value={g.pos} onChange={e=>guard(()=>save({...g,pos:Number(e.target.value)}))}>{g.steps.map((_,i)=><option value={i} key={i}>Шаг {i+1} / {g.steps.length}</option>)}</select> <button disabled={g.pos>=g.steps.length-1} onClick={()=>guard(()=>save({...g,pos:g.pos+1}))}>Далее</button> <button disabled={selected<0} onClick={branch}>Создать вариант с этого шага</button> {recipeStep&&<button onClick={()=>{setCraftJump({...recipeStep});setCraftTab('sim')}}>Открыть состояние в симуляторе</button>}</section>}</>}
  </>:<>
  <Checklist/><section><h2>Заметки</h2><textarea rows={5} value={note} onChange={e=>setNote(e.target.value)}/><button onClick={()=>guard(async()=>{await write('notes',note);setMsg('Заметка сохранена')})}>Сохранить заметку</button></section>
  <SearchBuilder onUse={setValue}/><section><h2>Поисковые пресеты</h2><div className="actions">{Object.keys(list).map(k=><button key={k} onClick={()=>{setKey(k);setValue(list[k])}}>{k}</button>)}</div><label>Название<input value={key} onChange={e=>setKey(e.target.value)}/></label><label>Строка для игрового поиска<input value={value} onChange={e=>setValue(e.target.value)}/></label>
