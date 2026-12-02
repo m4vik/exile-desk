@@ -9,7 +9,7 @@ const host=process.env.HOST??'127.0.0.1',token=process.env.MARKET_TOKEN;
 if(!['127.0.0.1','localhost','::1'].includes(host)&&!token)throw Error('MARKET_TOKEN обязателен для сетевого сервера');
 api.addHook('onRequest',async(req,reply)=>{
   const origin=req.headers.origin;
-  if(origin && ['http://tauri.localhost','https://tauri.localhost','tauri://localhost','http://localhost:1420','http://127.0.0.1:1420'].includes(origin)){
+  if(origin && ['http://tauri.localhost','https://tauri.localhost','tauri://localhost','http://localhost:1420','http://127.0.0.1:1420','http://localhost:3000','http://127.0.0.1:3000'].includes(origin)){
     reply.header('Access-Control-Allow-Origin',origin).header('Vary','Origin').header('Access-Control-Allow-Headers','Authorization').header('Access-Control-Allow-Methods','GET,OPTIONS');
   }
   if(req.method==='OPTIONS')return reply.code(204).send();
