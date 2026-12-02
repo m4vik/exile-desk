@@ -19,7 +19,7 @@ export function BuildProfilePanel({
   onApplyRoute,
 }: {
   steps: Step[];
-  onApplyRoute: (title: string, nextSteps: Step[]) => void;
+  onApplyRoute: (nextSteps: Step[]) => Promise<void>;
 }) {
   const [input, setInput] = useState('');
   const [profile, setProfile] = useState<PobBuildProfile | null>(null);
@@ -40,16 +40,12 @@ export function BuildProfilePanel({
     };
   }, []);
 
-  async function importBuild(sourceText: string) {
+  async function runUpdate(update: () => Promise<void>) {
     setBusy(true);
     setError('');
     setStatus('');
     try {
-      const parsed = await readPobProfile(sourceText);
-      await write(PROFILE_KEY, parsed);
-      setProfile(parsed);
-      setInput('');
-      setStatus(`Профиль «${parsed.title}» загружен: ${parsed.gems.length} камней, ${parsed.passiveNodeCount} пассивок.`);
+      await update();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -57,17 +53,32 @@ export function BuildProfilePanel({
     }
   }
 
+  function importBuild(source: string | File) {
+    return runUpdate(async () => {
+      const parsed = await readPobProfile(typeof source === 'string' ? source : await source.text());
+      await write(PROFILE_KEY, parsed);
+      setProfile(parsed);
+      setInput('');
+      setStatus(`Профиль «${parsed.title}» загружен: ${parsed.gems.length} камней, ${parsed.passiveNodeCount} пассивок.`);
+    });
+  }
+
   function applyHintsToRoute() {
     if (!profile) return;
-    const {steps: updated, assignedByAct} = distributeBuildHints(steps, profile);
-    const totalActs = Object.keys(assignedByAct).length;
-    onApplyRoute(profile.title, updated);
-    setStatus(`Подсказки PoB2 распределены по ${totalActs} контрольным точкам маршрута. Сохрани маршрут, если открыт редактор.`);
+    return runUpdate(async () => {
+      const {steps: updated, assignedByAct, unassignedGems} = distributeBuildHints(steps, profile);
+      await onApplyRoute(updated);
+      const count = Object.values(assignedByAct).flat().length;
+      const unassigned = unassignedGems.length ? ` Без подходящего этапа в этом маршруте: ${unassignedGems.join(', ')}.` : '';
+      setStatus(`Камней в подсказках: ${count}.${unassigned} Если открыт редактор, сохрани маршрут.`);
+    });
   }
 
   function clearHintsFromRoute() {
-    onApplyRoute(profile?.title ?? 'Маршрут', stripPobHints(steps));
-    setStatus('Подсказки PoB2 очищены из этапов маршрута.');
+    return runUpdate(async () => {
+      await onApplyRoute(stripPobHints(steps));
+      setStatus('Подсказки PoB2 убраны из маршрута. Если открыт редактор, сохрани изменения.');
+    });
   }
 
   const gemsByAct = profile
@@ -82,7 +93,7 @@ export function BuildProfilePanel({
         <summary>Профиль билда PoB2 и подсказки по актам</summary>
         <p>
           Импортируй код экспорта или XML из Path of Building 2. Exile Desk разберёт класс, восхождение, связки камней и
-          распределит напоминания о покупке камней и проверке экипировки по городским этапам кампании.
+          покажет список камней по городским этапам кампании. Акт определяется примерно по уровню камня из экспорта.
         </p>
 
         <label>
@@ -96,6 +107,14 @@ export function BuildProfilePanel({
         </label>
 
         <div className="actions">
+          <label className="file">
+            Импорт из файла
+            <input type="file" accept=".xml,.txt,.pob" disabled={busy} onChange={e => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void importBuild(file);
+            }} />
+          </label>
           <button
             className="primary"
             disabled={busy || !input.trim()}
@@ -112,10 +131,10 @@ export function BuildProfilePanel({
           </button>
           {profile && (
             <>
-              <button type="button" onClick={applyHintsToRoute}>
+              <button type="button" disabled={busy} onClick={() => void applyHintsToRoute()}>
                 Распределить подсказки по актам маршрута
               </button>
-              <button type="button" onClick={clearHintsFromRoute}>
+              <button type="button" disabled={busy} onClick={() => void clearHintsFromRoute()}>
                 Убрать подсказки PoB2
               </button>
             </>
@@ -172,7 +191,7 @@ export function BuildProfilePanel({
               <table className="item-differences">
                 <thead>
                   <tr>
-                    <th>Этап кампании</th>
+                    <th>Ориентировочный этап</th>
                     <th>Камни и поддержки из PoB2</th>
                   </tr>
                 </thead>

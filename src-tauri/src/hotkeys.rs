@@ -1,12 +1,13 @@
 use super::{action,err,get,hud,put,Shared};
 use serde::Serialize;
 use std::{collections::BTreeMap,sync::Mutex};
-use tauri::{AppHandle,Emitter,Manager};
+use tauri::{AppHandle,Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt,Shortcut,ShortcutState};
 
-const DEFAULTS:[(&str,&str);4]=[
- ("dashboard","Control+Shift+Space"),("split","Control+Shift+F9"),
+const DEFAULTS:[(&str,&str);5]=[
+ ("dashboard","Shift+Space"),("split","Control+Shift+F9"),
  ("toggle","Control+Shift+F10"),("edit","Control+Shift+F8"),
+ ("price","Control+Shift+E"),
 ];
 
 #[derive(Clone,Serialize)]
@@ -17,13 +18,11 @@ fn register(app:&AppHandle,key:Shortcut,command:String)->Result<(),String>{
  app.global_shortcut().on_shortcut(key,move |app,_,event|{
   if event.state()!=ShortcutState::Pressed{return}
   if command=="dashboard"{
-   if let Some(w)=app.get_webview_window("main"){
-    if w.is_focused().unwrap_or(false)&&w.is_always_on_top().unwrap_or(false){
-     let _=w.hide();let _=w.set_always_on_top(false);
-    }else{
-     let _=w.unminimize();let _=w.set_always_on_top(true);let _=w.show();let _=w.set_focus();let _=w.emit("dashboard",());
-    }
-   }
+   let _=super::overlay::open_overlay(app.clone(),"toggle".into());
+   return
+  }
+  if command=="price"{
+   let _=super::overlay::open_overlay(app.clone(),"price".into());
    return
   }
   let state=app.state::<Shared>();

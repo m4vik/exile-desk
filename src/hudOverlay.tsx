@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
 import {displayZone} from './actOneRoute';
 import {HudPresets} from './hudPresets';
+import {HudStepHint} from './hudStepHint';
 import {clock, type Run, type Step} from './native';
 
 export function FloatingHudPreview({
@@ -65,7 +66,7 @@ export function FloatingHudPreview({
         {clock(elapsed)} <small>{deltaText}</small>
       </div>
       <strong>{current?.name || (run?.finished ? 'Финиш' : 'Ожидание старта')}</strong>
-      {current?.hint && <div className="muted">{current.hint}</div>}
+      <HudStepHint hint={current?.hint} />
       <div className="hud-controls">
         {run?.running && (
           <button type="button" className="primary" onClick={onSplit}>

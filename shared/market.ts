@@ -16,10 +16,39 @@ export function convertAmount(input:string,rate:number){
   return Number.isFinite(result)?result:null;
 }
 
-export function flip(buy:number,sell:number,quantity:number,cost:number,drop:number,depth:number|null) {
-  if (![buy,sell,quantity,cost,drop].every(Number.isFinite) || Math.min(buy,sell,quantity)<=0 || cost<0 || drop<0 || drop>100 || (depth!==null && (!Number.isFinite(depth)||depth<0))) return null;
-  const breakEven=buy+cost/quantity;
-  return {net:(sell-buy)*quantity-cost,breakEven,margin:(sell-breakEven)/sell,stress:(sell*(1-drop/100)-buy)*quantity-cost,remaining:depth===null?null:Math.max(0,quantity-depth)};
+export function flip(buy:number,sell:number,quantity:number,cost:number,drop:number,depth:number|null,salePerBuy=1) {
+  if (![buy,sell,quantity,cost,drop,salePerBuy].every(Number.isFinite) || Math.min(buy,sell,quantity,salePerBuy)<=0 || cost<0 || drop<0 || drop>100 || (depth!==null && (!Number.isFinite(depth)||depth<0))) return null;
+  const purchase=buy*salePerBuy;
+  const expenses=cost*salePerBuy;
+  const breakEven=purchase+expenses/quantity;
+  const net=(sell-purchase)*quantity-expenses;
+  const stress=(sell*(1-drop/100)-purchase)*quantity-expenses;
+  const margin=(sell-breakEven)/sell;
+  if (![net,breakEven,stress,margin].every(Number.isFinite)) return null;
+  return {net,breakEven,margin,stress,remaining:depth===null?null:Math.max(0,quantity-depth)};
+}
+
+export type FlipCurrency = 'Exalted Orb' | 'Divine Orb';
+
+export function flipConversion(buy: FlipCurrency, sell: FlipCurrency, exaltedPerDivine: number) {
+  if (buy === sell) return 1;
+  if (!Number.isFinite(exaltedPerDivine) || exaltedPerDivine <= 0) return null;
+  const rate = buy === 'Divine Orb' ? exaltedPerDivine : 1 / exaltedPerDivine;
+  return Number.isFinite(rate) && rate > 0 ? rate : null;
+}
+
+export function divineQuote(pairs: readonly Pair[]) {
+  const isDivine = (id: string) => id.split('/').at(-1) === 'CurrencyModValues';
+  const isExalted = (id: string) => id.split('/').at(-1) === 'CurrencyAddModToRare';
+  let latest: {hour: number; rate: number} | null = null;
+  for (const pair of pairs) {
+    if (!Number.isFinite(pair.rate) || pair.rate <= 0 || (latest && pair.hour <= latest.hour)) continue;
+    if (isDivine(pair.base) && isExalted(pair.quote)) latest = {hour: pair.hour, rate: pair.rate};
+    else if (isExalted(pair.base) && isDivine(pair.quote) && Number.isFinite(1 / pair.rate)) {
+      latest = {hour: pair.hour, rate: 1 / pair.rate};
+    }
+  }
+  return latest;
 }
 
 /**

@@ -1,0 +1,68 @@
+import {parseItemPreview} from './itemPreview.ts';
+
+// Only exact single-stat templates with known PoE2 trade IDs. Tagged rune and
+// implicit lines and hybrid modifiers are deliberately outside this lookup.
+const tradeStats = [
+  {id: 'explicit.stat_3299347043', label: 'Максимум здоровья', unit: '', pattern: /^([+-]?\d+) (?:to maximum Life|к максимуму здоровья)$/i},
+  {id: 'explicit.stat_3372524247', label: 'Сопротивление огню', unit: '%', pattern: /^([+-]?\d+)% (?:to Fire Resistance|к сопротивлению огню)$/i},
+  {id: 'explicit.stat_1671376347', label: 'Сопротивление молнии', unit: '%', pattern: /^([+-]?\d+)% (?:to Lightning Resistance|к сопротивлению молнии)$/i},
+] as const;
+
+export function itemTradeFilters(raw: string) {
+  const item = parseItemPreview(raw);
+  if (!item) return null;
+  const english = /^Rarity:/im.test(item.raw) && !/[^\x20-\x7e]/.test(item.name + item.base);
+  const gear = ['Обычный', 'Магический', 'Редкий', 'Уникальный'].includes(item.rarity);
+  const unique = item.rarity === 'Уникальный';
+  const base = gear && english
+    ? item.base || (item.rarity === 'Обычный' ? item.name : '')
+    : '';
+  const lines = item.raw.split(/\r?\n/).map(line => line.trim());
+  const stats = gear && !item.flags.includes('Не опознан') ? tradeStats.flatMap(stat => {
+    const matches = lines.map(line => line.match(stat.pattern)).filter(match => match !== null);
+    if (matches.length !== 1) return [];
+    return [{id: stat.id, label: stat.label, unit: stat.unit, value: Number(matches[0][1])}];
+  }) : [];
+  return gear ? {base, unique, rare: item.rarity === 'Редкий', name: unique && english ? item.name : '', stats} : null;
+}
+
+type Bound = {id: string; min?: number; max?: number};
+type Request = {base: string; name?: string; rare?: boolean; maxPrice?: number; stats?: Bound[]};
+
+export function tradeQuery({base, name, rare, maxPrice, stats = []}: Request) {
+  if (!base.trim()) throw Error('Укажи английское название базы в Trade.');
+  if (maxPrice !== undefined && (!Number.isFinite(maxPrice) || maxPrice <= 0))
+    throw Error('Укажи бюджет больше нуля в Divine.');
+  const allowed = new Set<string>(tradeStats.map(stat => stat.id));
+  if (stats.some(({id, min, max}) => !allowed.has(id) || (min === undefined && max === undefined) ||
+      (min !== undefined && !Number.isFinite(min)) || (max !== undefined && !Number.isFinite(max)) ||
+      (min !== undefined && max !== undefined && min > max))) {
+    throw Error('Проверь минимумы и максимумы свойств.');
+  }
+  const filters = {
+    ...(rare ? {type_filters: {filters: {rarity: {option: 'rare'}}}} : {}),
+    ...(maxPrice === undefined ? {} : {trade_filters: {filters: {price: {option: 'divine', max: maxPrice}}}}),
+  };
+  return {
+    status: {option: 'securable'},
+    ...(name?.trim() ? {name: name.trim()} : {}),
+    type: base.trim(),
+    stats: [{type: 'and', filters: stats.map(({id, min, max}) => ({id, value: {min, max}}))}],
+    ...(Object.keys(filters).length ? {filters} : {}),
+  };
+}
+
+export function tradeHome(league: string) {
+  const name = league.trim();
+  if (!name || name === '.' || name === '..' || /[\/\\]/.test(name)) throw Error('Проверь название лиги.');
+  return 'https://www.pathofexile.com/trade2/search/poe2/' + encodeURIComponent(name);
+}
+
+export async function itemTradeUrl(league: string, request: Request) {
+  const json = JSON.stringify(tradeQuery(request));
+  const stream = new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'));
+  const packed = new Uint8Array(await new Response(stream).arrayBuffer());
+  const encoded = btoa(Array.from(packed, byte => String.fromCharCode(byte)).join(''))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return tradeHome(league) + '/' + encoded;
+}

@@ -1,15 +1,17 @@
-export type TradePlan={league:string;base:string;quote:string;quantity:number;buy:number;sell:number;cost:number;gold:number};
+export type TradeExchange={buyCurrency:string;salePerBuy:number;exaltedPerDivine:number;source:'manual'|'ggg'|'demo';hour?:number};
+export type TradePlan={league:string;base:string;quote:string;quantity:number;buy:number;sell:number;cost:number;gold:number;exchange?:TradeExchange};
 export type TradeSale={quantity:number;price:number;cost:number;at:number};
 export type TradePosition=TradePlan & {id:string;at:number;sales:TradeSale[]};
 
 export function positionResult(position:TradePosition){
  const sold=position.sales.reduce((sum,sale)=>sum+sale.quantity,0);
  const proceeds=position.sales.reduce((sum,sale)=>sum+sale.quantity*sale.price-sale.cost,0);
- const unitCost=position.buy+position.cost/position.quantity;
+ const rate=position.exchange?.salePerBuy??1;
+ const unitCost=(position.buy+position.cost/position.quantity)*rate;
  return {
   remaining:position.quantity-sold,
   realized:proceeds-sold*unitCost,
-  target:position.quantity*(position.sell-position.buy)-position.cost,
+  target:position.quantity*(position.sell-position.buy*rate)-position.cost*rate,
  };
 }
 

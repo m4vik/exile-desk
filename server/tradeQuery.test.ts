@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {gunzipSync} from 'node:zlib';
+import {itemTradeFilters, itemTradeUrl, tradeQuery} from '../shared/tradeQuery.ts';
+
+test('a trade deeplink contains the base, selected explicit stat and Divine limit', async () => {
+  const item = itemTradeFilters('Item Class: Belts\nRarity: Rare\nNew Belt\nWide Belt\n--------\n+92 to maximum Life\n+38% to Fire Resistance (implicit)\n+35% to Lightning Resistance');
+  assert.equal(item?.base, 'Wide Belt');
+  assert.deepEqual(item?.stats.map(stat => stat.id), ['explicit.stat_3299347043', 'explicit.stat_1671376347']);
+  const url = new URL(await itemTradeUrl('Forbidden Rites', {
+    base: item!.base, rare: true, maxPrice: 3.5, stats: [{id: item!.stats[0].id, min: 95}],
+  }));
+  assert.match(url.pathname, /^\/trade2\/search\/poe2\/Forbidden%20Rites\/H4sI[A-Za-z0-9_-]+$/);
+  const payload = JSON.parse(gunzipSync(Buffer.from(url.pathname.split('/').at(-1)!, 'base64url')).toString());
+  assert.deepEqual(payload, {
+    status: {option: 'securable'},
+    type: 'Wide Belt',
+    stats: [{type: 'and', filters: [{id: 'explicit.stat_3299347043', value: {min: 95}}]}],
+    filters: {
+      type_filters: {filters: {rarity: {option: 'rare'}}},
+      trade_filters: {filters: {price: {option: 'divine', max: 3.5}}},
+    },
+  });
+});
+
+test('unique identity, Russian stat recognition and invalid ranges are handled explicitly', () => {
+  const unique = itemTradeFilters('Rarity: Unique\nTangletongue\nForked Spear\n--------\nSimple');
+  assert.equal(unique?.name, 'Tangletongue');
+  assert.equal(tradeQuery({base: unique!.base, name: unique!.name}).name, 'Tangletongue');
+  const russian = itemTradeFilters('Редкость: Редкий\nЛесной кушак\nШирокий пояс\n--------\n+30% к сопротивлению огню');
+  assert.equal(russian?.base, '');
+  assert.equal(russian?.stats[0].id, 'explicit.stat_3372524247');
+  assert.equal(itemTradeFilters('Rarity: Magic\nWide Belt of Flame')?.base, '');
+  assert.throws(() => tradeQuery({base: 'Wide Belt', maxPrice: 0}), /бюджет/i);
+  assert.throws(() => tradeQuery({base: 'Wide Belt', stats: [{id: 'explicit.stat_3299347043', min: 100, max: 90}]}), /минимумы/i);
+});

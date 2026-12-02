@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Archive} from './store.ts';
-import {flip} from '../shared/market.ts';
+import {divineQuote,flip,flipConversion,type Pair} from '../shared/market.ts';
 test('Архив сохраняет направление, лигу и пропущенные часы',()=>{
  const a=new Archive(':memory:');const fixture={next_change_id:7200,markets:[{league:'A',market_pair:['X','Y'],volume_traded:{X:2,Y:10}},{league:'B',market_pair:['X','Y'],volume_traded:{X:4,Y:12}}]};
  a.ingest(3600,fixture,7777);a.ingest(3600,fixture,8888);
@@ -15,6 +15,31 @@ test('Флип — расходы, стресс, нулевой и неизве�
  const r=flip(8,10,100,20,10,35)!;
  assert.equal(r.net,180);assert.equal(r.breakEven,8.2);assert.equal(r.stress,80);assert.equal(r.remaining,65);
  assert.equal(flip(8,10,100,0,100,0)?.remaining,100);assert.equal(flip(8,10,100,0,100,null)?.remaining,null);assert.equal(flip(8,10,0,20,10,35),null);
+});
+test('Четыре режима флипа считают закупку, расходы и стресс в валюте продажи',()=>{
+ const divine='Divine Orb',exalted='Exalted Orb';
+ assert.equal(flipConversion(exalted,exalted,NaN),1);
+ assert.equal(flipConversion(divine,divine,NaN),1);
+ assert.equal(flipConversion(exalted,divine,100),0.01);
+ assert.equal(flipConversion(divine,exalted,100),100);
+ assert.equal(flipConversion(exalted,divine,0),null);
+ assert.equal(flip(200,4,10,500,25,4,0.01)?.net,15);
+ assert.equal(flip(200,4,10,500,25,4,0.01)?.breakEven,2.5);
+ assert.equal(flip(200,4,10,500,25,4,0.01)?.stress,5);
+ assert.equal(flip(2,400,10,5,25,4,100)?.net,1500);
+ assert.equal(flip(2,400,10,5,25,4,0),null);
+});
+test('Курс Divine/Exalted берётся из последнего доступного часа в обеих ориентациях',()=>{
+ const shared={baseVolume:1,quoteVolume:1};
+ const divine='Metadata/Items/Currency/CurrencyModValues';
+ const exalted='CurrencyAddModToRare';
+ const pairs:Pair[]=[
+  {...shared,base:divine,quote:exalted,rate:250,hour:3600},
+  {...shared,base:exalted,quote:divine,rate:0.0025,hour:7200},
+  {...shared,base:exalted,quote:'Chaos',rate:999,hour:10800},
+ ];
+ assert.deepEqual(divineQuote(pairs),{rate:400,hour:7200});
+ assert.equal(divineQuote([]),null);
 });
 test('Конвертер принимает десятичную запятую и учитывает обратный курс',async()=>{
  const {convertAmount}=await import('../shared/market.ts');

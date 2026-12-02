@@ -2,10 +2,11 @@ import React, {useState} from 'react';
 import {call} from './native';
 
 const actions = {
-  dashboard: 'Открыть дашборд',
+  dashboard: 'Игровой оверлей · быстрый выбор',
   split: 'Отметить сплит',
   toggle: 'Показать или скрыть HUD',
   edit: 'Переместить или закрепить HUD',
+  price: 'Проверить скопированный предмет',
 };
 export type Bindings = Partial<Record<keyof typeof actions, {key: string; error: string | null}>>;
 export const shortcutLabel = (key: string) => key.replace(/Control/gi, 'Ctrl').replace(/Space/gi, 'Пробел');

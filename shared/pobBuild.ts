@@ -1,5 +1,3 @@
-import {compareItems} from './itemComparison';
-
 export type PobGem = {
   name: string;
   level: number;
@@ -33,22 +31,6 @@ export type RouteStepLike = {
   name: string;
   zone: string;
   hint: string;
-};
-
-export type SwapImpactMetric = {
-  id: string;
-  label: string;
-  before: number;
-  after: number;
-  delta: number;
-  unit: string;
-  kind: 'exact' | 'estimate';
-};
-
-export type SwapImpactResult = {
-  metrics: SwapImpactMetric[];
-  weaponDpsRatio: number | null;
-  summary: string;
 };
 
 function attr(tag: string, name: string): string | null {
@@ -181,86 +163,62 @@ export function parsePobBuildXml(xml: string): PobBuildProfile {
   };
 }
 
-const TOWN_ACT_PATTERNS: Array<{act: number; match: (step: RouteStepLike) => boolean}> = [
-  {act: 1, match: s => /clearfell encampment|лагерь клирфелл|выйти в clearfell/i.test(`${s.zone} ${s.name}`)},
-  {act: 2, match: s => /ardura caravan|vastiri|караван/i.test(`${s.zone} ${s.name}`)},
-  {act: 3, match: s => /ziggurat encampment|sandswept|зиккурат/i.test(`${s.zone} ${s.name}`)},
-  {act: 4, match: s => /kingsmarch|кингсмарч/i.test(`${s.zone} ${s.name}`)},
-  {act: 5, match: s => /the glade|the refuge|khari bazaar|ориат|атлас/i.test(`${s.zone} ${s.name}`)},
-];
+const TOWN_ACTS: Record<string, number> = {
+  'clearfell encampment': 1, g1_town: 1,
+  'the ardura caravan': 2, g2_town: 2,
+  'ziggurat encampment': 3, g3_town: 3,
+  kingsmarch: 4, g4_town: 4,
+  'the glade': 5, p3_town: 5,
+  'the refuge': 5, p1_town: 5,
+  'the khari bazaar': 5, p2_town: 5,
+};
 
 const HINT_MARKER = ' · [PoB2] ';
 
-export function stripPobHints(steps: RouteStepLike[]): RouteStepLike[] {
+export function splitStepHint(hint: string) {
+  const [route, ...build] = hint.split(/ · (?:\[PoB2\] |Камни билда: ?)/);
+  return {route: route.trim(), build: build.join(' · ').trim()};
+}
+
+export function stripPobHints<T extends RouteStepLike>(steps: T[]): T[] {
   return steps.map(s => ({
     ...s,
-    hint: s.hint.split(HINT_MARKER)[0].split(' · Камни билда:')[0].trim(),
+    hint: splitStepHint(s.hint).route,
   }));
 }
 
 export function distributeBuildHints<T extends RouteStepLike>(steps: T[], profile: PobBuildProfile): {
   steps: T[];
   assignedByAct: Record<number, string[]>;
+  unassignedGems: string[];
 } {
-  if (!steps.length) return {steps: [], assignedByAct: {}};
-  const cleaned = steps.map(s => ({
-    ...s,
-    hint: s.hint.split(HINT_MARKER)[0].split(' · Камни билда:')[0].trim(),
-  }));
-
-  const byAct: Record<number, string[]> = {1: [], 2: [], 3: [], 4: [], 5: []};
-  for (const gem of profile.gems) {
-    const bucket = Math.min(5, Math.max(1, gem.requiredAct));
-    byAct[bucket].push(gem.name);
-  }
-
+  const cleaned = stripPobHints(steps);
   const assignedIndices = new Map<number, number>();
-  for (const {act, match} of TOWN_ACT_PATTERNS) {
-    const idx = cleaned.findIndex(match);
-    if (idx >= 0) assignedIndices.set(act, idx);
-  }
+  const townAct = (step: T) => step.zone.toLowerCase().split('|').map(zone => TOWN_ACTS[zone.trim()]).find(Number.isInteger);
+  cleaned.forEach((step, index) => {
+    const act = townAct(step);
+    if (!act || assignedIndices.has(act)) return;
+    const next = cleaned[index + 1];
+    // HUD shows the upcoming split, so use the next step once the town entry is recorded.
+    assignedIndices.set(act, next && !townAct(next) ? index + 1 : index);
+  });
 
-  // Fallback for short drills: put all gems on step 0 or step 1 if no town zones match
   const assignedByAct: Record<number, string[]> = {};
-  if (assignedIndices.size === 0) {
-    const fallbackIdx = Math.min(1, cleaned.length - 1);
-    const allNames = profile.gems.map(g => g.name);
-    if (allNames.length > 0) {
-      cleaned[fallbackIdx].hint = `${cleaned[fallbackIdx].hint}${HINT_MARKER}Камни (${profile.title}): ${allNames.join(', ')}`;
-      assignedByAct[1] = allNames;
+  const unassignedGems = [];
+  for (const gem of profile.gems) {
+    if (!assignedIndices.has(gem.requiredAct)) {
+      unassignedGems.push(gem.name);
+      continue;
     }
-    return {steps: cleaned, assignedByAct};
+    (assignedByAct[gem.requiredAct] ??= []).push(gem.name);
   }
 
-  // Merge acts whose town checkpoint isn't present in this route into the closest available earlier checkpoint
-  const availableActs = [...assignedIndices.keys()].sort((a, b) => a - b);
-  for (let act = 1; act <= 5; act++) {
-    const list = byAct[act];
-    if (!list.length) continue;
-    let targetAct = availableActs.find(a => a === act);
-    if (targetAct === undefined) {
-      targetAct = [...availableActs].reverse().find(a => a < act) ?? availableActs[0];
-    }
-    assignedByAct[targetAct] = [...(assignedByAct[targetAct] ?? []), ...list];
+  for (const [act, index] of assignedIndices) {
+    const gems = assignedByAct[act];
+    if (gems?.length) cleaned[index].hint += HINT_MARKER + gems.join(', ');
   }
 
-  const gearReminderByAct: Record<number, string> = {
-    1: 'Проверь базу оружия и сапоги на скорость бега.',
-    2: 'Добирай сопротивление молнии перед Jamanra и фласки.',
-    3: 'Обнови базу оружия и проверь Spirit-камни.',
-    4: 'Сверь капы стихийных сопротивлений перед боссами островов.',
-    5: 'Финальный добор сопротивлений и 4-5 линков перед Атласом.',
-  };
-
-  for (const [actStr, gemList] of Object.entries(assignedByAct)) {
-    const act = Number(actStr);
-    const idx = assignedIndices.get(act);
-    if (idx === undefined || !gemList.length) continue;
-    const reminder = gearReminderByAct[act] ? ` · ${gearReminderByAct[act]}` : '';
-    cleaned[idx].hint = `${cleaned[idx].hint}${HINT_MARKER}Акт ${act <= 4 ? act : 'Интерлюдии'} — камни: ${gemList.join(', ')}${reminder}`;
-  }
-
-  return {steps: cleaned, assignedByAct};
+  return {steps: cleaned, assignedByAct, unassignedGems};
 }
 
 function parseWeaponDps(raw: string): number | null {
@@ -293,97 +251,8 @@ function parseWeaponDps(raw: string): number | null {
   return Number((avgHit * aps).toFixed(1));
 }
 
-export function estimateSwapImpact(
-  baselineItem: string,
-  candidateItem: string,
-  profileStats?: Record<string, number>,
-): SwapImpactResult {
-  const diffs = compareItems(baselineItem, candidateItem);
-  const metrics: SwapImpactMetric[] = [];
-
-  const sumDelta = (predicate: (label: string, percent: boolean) => boolean) =>
-    diffs.reduce((acc, row) => {
-      if (!predicate(row.label, row.percent)) return acc;
-      return acc + ((row.after ?? 0) - (row.before ?? 0));
-    }, 0);
-
-  const flatLifeDelta = sumDelta((l, pct) => !pct && /maximum life|максимуму здоровья/i.test(l));
-  const flatEsDelta = sumDelta((l, pct) => !pct && /energy shield|энергетический щит|энергетического щита/i.test(l));
-  const armourDelta = sumDelta((l, pct) => !pct && /armour|броня|броне/i.test(l));
-  const evasionDelta = sumDelta((l, pct) => !pct && /evasion|уклонение|уклонению/i.test(l));
-  const allResDelta = sumDelta((l, pct) => pct && /to all elemental resistances|ко всем сопротивлениям стихиям/i.test(l));
-  const fireResDelta = sumDelta((l, pct) => pct && /fire resistance|сопротивлению огню/i.test(l)) + allResDelta;
-  const coldResDelta = sumDelta((l, pct) => pct && /cold resistance|сопротивлению холоду/i.test(l)) + allResDelta;
-  const lightResDelta = sumDelta((l, pct) => pct && /lightning resistance|сопротивлению молнии/i.test(l)) + allResDelta;
-  const chaosResDelta = sumDelta((l, pct) => pct && /chaos resistance|сопротивлению хаосу/i.test(l));
-
-  const pushMetric = (
-    id: string,
-    label: string,
-    baseStatKey: string | null,
-    delta: number,
-    unit: string,
-    kind: 'exact' | 'estimate',
-  ) => {
-    if (delta === 0) return;
-    const baseVal = baseStatKey && profileStats && Number.isFinite(profileStats[baseStatKey])
-      ? profileStats[baseStatKey]
-      : 0;
-    metrics.push({
-      id,
-      label,
-      before: baseVal,
-      after: baseVal + delta,
-      delta,
-      unit,
-      kind,
-    });
-  };
-
-  pushMetric('life', 'Здоровье (прямой вклад)', 'Life', flatLifeDelta, '', 'exact');
-  pushMetric('es', 'Энергетический щит (прямой вклад)', 'EnergyShield', flatEsDelta, '', 'exact');
-  pushMetric('armour', 'Броня (прямой вклад)', 'Armour', armourDelta, '', 'exact');
-  pushMetric('evasion', 'Уклонение (прямой вклад)', 'Evasion', evasionDelta, '', 'exact');
-  pushMetric('fire', 'Сопротивление огню', 'FireResist', fireResDelta, '%', 'exact');
-  pushMetric('cold', 'Сопротивление холоду', 'ColdResist', coldResDelta, '%', 'exact');
-  pushMetric('light', 'Сопротивление молнии', 'LightningResist', lightResDelta, '%', 'exact');
-  pushMetric('chaos', 'Сопротивление хаосу', 'ChaosResist', chaosResDelta, '%', 'exact');
-
-  const baseWeaponDps = parseWeaponDps(baselineItem);
-  const candWeaponDps = parseWeaponDps(candidateItem);
-  let weaponDpsRatio: number | null = null;
-  if (baseWeaponDps && candWeaponDps) {
-    weaponDpsRatio = Number((((candWeaponDps - baseWeaponDps) / baseWeaponDps) * 100).toFixed(1));
-    metrics.unshift({
-      id: 'weapon_dps',
-      label: 'Базовый DPS оружия',
-      before: baseWeaponDps,
-      after: candWeaponDps,
-      delta: Number((candWeaponDps - baseWeaponDps).toFixed(1)),
-      unit: 'DPS',
-      kind: 'exact',
-    });
-    const fullDps = profileStats?.FullDPS ?? profileStats?.CombinedDPS ?? profileStats?.TotalDPS;
-    if (fullDps && Number.isFinite(fullDps) && fullDps > 0) {
-      const projected = Math.round(fullDps * (candWeaponDps / baseWeaponDps));
-      metrics.splice(1, 0, {
-        id: 'est_build_dps',
-        label: 'Оценка DPS билда (линейно по оружию)',
-        before: Math.round(fullDps),
-        after: projected,
-        delta: projected - Math.round(fullDps),
-        unit: 'DPS',
-        kind: 'estimate',
-      });
-    }
-  }
-
-  const positiveCount = metrics.filter(m => m.delta > 0).length;
-  const negativeCount = metrics.filter(m => m.delta < 0).length;
-  const summary =
-    metrics.length === 0
-      ? 'Прямых изменений по базовым защитным показателям, сопротивлениям или DPS оружия не найдено.'
-      : `Улучшений: ${positiveCount}, снижений: ${negativeCount}. Линейные оценки помечены отдельно от точных значений из экспорта PoB2.`;
-
-  return {metrics, weaponDpsRatio, summary};
+export function compareWeaponDps(baselineItem: string, candidateItem: string) {
+  const before = parseWeaponDps(baselineItem);
+  const after = parseWeaponDps(candidateItem);
+  return before === null || after === null ? null : {before, after, delta: Number((after - before).toFixed(1))};
 }

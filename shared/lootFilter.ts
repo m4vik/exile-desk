@@ -46,6 +46,76 @@ export function priceTiers(quotes:MaterialQuote[],minimum:number,high:number){
  return {high:sorted.filter(([,price])=>price>=high),medium:sorted.filter(([,price])=>price<high)};
 }
 
+const styleCommands = ['SetTextColor', 'SetBackgroundColor', 'SetBorderColor', 'SetFontSize', 'PlayAlertSound'] as const;
+export type StyleCommand = typeof styleCommands[number];
+const validRange = (value: string, min: number, max: number) =>
+ /^\d+$/.test(value) && Number(value) >= min && Number(value) <= max;
+
+function validateStyle(command: string, args: string[]): string | null {
+ if (command === 'SetFontSize' && (args.length !== 1 || !validRange(args[0], 1, 45)))
+  return 'Размер текста должен быть от 1 до 45.';
+ if (command.endsWith('Color') && ((args.length !== 3 && args.length !== 4) || args.some(n => !validRange(n, 0, 255))))
+  return 'Нужны три компонента RGB и необязательная прозрачность от 0 до 255.';
+ if (command === 'PlayAlertSound' && (args.length < 1 || args.length > 2 ||
+    (args[0] !== 'None' && !validRange(args[0], 1, 16)) ||
+    (args[1] !== undefined && !validRange(args[1], 0, 300))))
+  return 'Укажи звук от 1 до 16 или None, громкость от 0 до 300.';
+ return null;
+}
+
+export function checkFilter(source: string) {
+ const errors: {line: number; message: string}[] = [];
+ let inBlock = false;
+ let hasRule = false;
+ for (const [index, raw] of source.replace(/^\uFEFF/, '').split(/\r?\n/).entries()) {
+  const tokens = raw.match(/"[^"]*"|[^\s"#]+|#.*|"/g) ?? [];
+  const comment = tokens.findIndex(token => token.startsWith('#'));
+  const [command, ...args] = comment < 0 ? tokens : tokens.slice(0, comment);
+  if (!command) continue;
+  const add = (message: string) => errors.push({line: index + 1, message});
+  if (command === 'Show' || command === 'Hide' || command === 'Minimal') {
+   hasRule = inBlock = true;
+   if (args.length) add('Заголовок блока должен стоять на отдельной строке.');
+   continue;
+  }
+  if (command === 'Import') {
+   hasRule = true;
+   inBlock = false;
+   if (!/^"[^"]+"$/.test(args[0] ?? '') || args.length > 2 || (args[1] && args[1] !== 'Optional'))
+    add('Укажи путь Import в кавычках и при необходимости Optional.');
+   else if (/^"Exile Desk \(managed\)\.filter"$/i.test(args[0]))
+    add('Фильтр не может импортировать самого себя.');
+   continue;
+  }
+  if (!inBlock) add('Команда должна быть внутри блока Show, Hide или Minimal.');
+  else if (args.includes('"')) add('Закрой кавычки в условии или действии.');
+  else if (styleCommands.some(style => style === command)) {
+   const error = validateStyle(command, args);
+   if (error) add(error);
+  }
+ }
+ if (!hasRule && !errors.length) errors.push({line: 1, message: 'Добавь хотя бы один блок или Import.'});
+ return errors;
+}
+
+export function editFilterStyle(source: string, blockLine: number, command: StyleCommand, args: string[]) {
+ const rules = filterRules(source);
+ const ruleIndex = rules.findIndex(rule => rule.line === blockLine);
+ const rule = rules[ruleIndex];
+ if (!rule || rule.action === 'Import') throw Error('Выбери блок показа или скрытия.');
+ const error = validateStyle(command, args);
+ if (error) throw Error(error);
+ const lines = source.split(/\r?\n/);
+ const end = rules[ruleIndex + 1]?.line;
+ const bodyEnd = end === undefined ? lines.length : end - 1;
+ const commandPattern = new RegExp('^\\s*' + command + '(?:\\s|$)');
+ const body = lines.slice(blockLine, bodyEnd).filter(line => !commandPattern.test(line));
+ return [
+  ...lines.slice(0, blockLine), '    ' + command + ' ' + args.join(' '),
+  ...body, ...lines.slice(bodyEnd),
+ ].join(source.includes('\r\n') ? '\r\n' : '\n');
+}
+
 export function applyPriceTiers(source:string,category:string,tiers:ReturnType<typeof priceTiers>,note:string){
  if(!/^[A-Za-z]+$/.test(category))throw Error('Неизвестная категория.');
  const start='# Exile Desk price tiers '+category;

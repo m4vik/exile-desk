@@ -1,7 +1,7 @@
 import {invoke} from '@tauri-apps/api/core';
 import {emit as tauriEmit, listen as tauriListen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
-import zones from '../shared/campaignZones.json';
+import {zoneMatches} from '../shared/campaignZoneMatch';
 
 export type Step = {name: string; zone: string; hint: string};
 export type Run = {build: string; steps: Step[]; times: number[]; elapsed: number; running: boolean; finished: boolean};
@@ -15,10 +15,11 @@ const bus = new EventTarget();
 const STORAGE_PREFIX = 'exile-desk:';
 
 const DEFAULT_HOTKEYS: Record<string, {key: string; error: string | null}> = {
-  dashboard: {key: 'Control+Shift+Space', error: null},
+  dashboard: {key: 'Shift+Space', error: null},
   split: {key: 'Control+Shift+F9', error: null},
   toggle: {key: 'Control+Shift+F10', error: null},
   edit: {key: 'Control+Shift+F8', error: null},
+  price: {key: 'Control+Shift+E', error: null},
 };
 
 type WebEngine = {
@@ -97,16 +98,6 @@ function emitLocal(event: string): void {
   bus.dispatchEvent(new CustomEvent(event));
 }
 
-function zoneMatches(expected: string, actual: string): boolean {
-  const target = expected.trim().toLowerCase();
-  if (!target) return false;
-  const actualLower = actual.trim().toLowerCase();
-  if (target === actualLower) return true;
-  const mapped = zones[actual as keyof typeof zones];
-  if (mapped && mapped.toLowerCase() === target) return true;
-  return false;
-}
-
 function webSplit(): void {
   if (!webEngine.run.running) return;
   const next = webSnapshotRun();
@@ -128,6 +119,15 @@ async function webInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Pr
     case 'data_set':
       saveRaw(String(args.key), String(args.value));
       return undefined as T;
+    case 'compare_set_craft_library': {
+      const key = 'craft-project-library-v1';
+      const save = () => {
+        if (loadRaw(key) !== args.expected) return false;
+        saveRaw(key, String(args.value));
+        return true;
+      };
+      return (navigator.locks ? await navigator.locks.request(key, save) : save()) as T;
+    }
     case 'status':
       return {
         run: webSnapshotRun(),
@@ -284,11 +284,11 @@ export function call<T = unknown>(cmd: string, args?: Record<string, unknown>): 
   return webInvoke<T>(cmd, args);
 }
 
-export async function subscribe(event: string, handler: () => void): Promise<() => void> {
+export async function subscribe<T = void>(event: string, handler: (payload: T) => void): Promise<() => void> {
   if (isTauri()) {
-    return tauriListen(event, handler);
+    return tauriListen<T>(event, message => handler(message.payload));
   }
-  const listener = () => handler();
+  const listener = (message: Event) => handler((message as CustomEvent<T>).detail);
   bus.addEventListener(event, listener);
   return () => bus.removeEventListener(event, listener);
 }

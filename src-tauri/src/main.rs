@@ -5,6 +5,10 @@ use rusqlite::{params,Connection,OptionalExtension};
 use serde::{Deserialize,Serialize};
 use tauri::{Emitter,Manager,State};
 mod hotkeys;
+mod item_clipboard;
+mod loot_filter;
+mod market_process;
+mod overlay;
 mod zones;
 
 #[derive(Default,Clone,Serialize,Deserialize)]
@@ -31,6 +35,15 @@ fn get(db:&Connection,key:&str)->Result<Option<String>,String>{db.query_row("SEL
 type Shared=Mutex<Engine>;
 #[tauri::command] fn data_get(state:State<Shared>,key:String)->Result<Option<String>,String>{get(&state.lock().map_err(err)?.db,&key)}
 #[tauri::command] fn data_set(state:State<Shared>,key:String,value:String)->Result<(),String>{put(&state.lock().map_err(err)?.db,&key,&value)}
+#[tauri::command] fn compare_set_craft_library(state:State<Shared>,expected:Option<String>,value:String)->Result<bool,String>{
+ let mut e=state.lock().map_err(err)?;
+ let tx=e.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+ const KEY:&str="craft-project-library-v1";
+ if get(&tx,KEY)?!=expected{return Ok(false)}
+ put(&tx,KEY,&value)?;
+ tx.commit().map_err(err)?;
+ Ok(true)
+}
 #[tauri::command] fn status(state:State<Shared>)->Result<serde_json::Value,String>{let e=state.lock().map_err(err)?;Ok(serde_json::json!({"run":e.snapshot(),"zone":e.zone,"log":e.log,"logError":e.log_error,"edit":e.edit}))}
 #[tauri::command] fn history(state:State<Shared>)->Result<Vec<Run>,String>{let e=state.lock().map_err(err)?;let mut q=e.db.prepare("SELECT data FROM history ORDER BY id DESC").map_err(err)?;
  let rows=q.query_map([],|r|r.get::<_,String>(0)).map_err(err)?; rows.map(|r|serde_json::from_str(&r.map_err(err)?).map_err(err)).collect()}
@@ -92,7 +105,7 @@ fn poll(e:&mut Engine)->Result<bool,String>{
  let w=app.get_webview_window("hud").ok_or("HUD закрыт")?;
  if mode=="hide"{w.hide().map_err(err)?;}else{
  let editing=mode=="edit";
- w.set_size(tauri::LogicalSize::new(320.0,if editing{258.0}else{144.0})).map_err(err)?;
+ w.set_size(tauri::LogicalSize::new(320.0,if editing{340.0}else{240.0})).map_err(err)?;
  state.lock().map_err(err)?.edit=editing;
  if !w.is_visible().map_err(err)?{
    if let Some(m)=app.get_webview_window("main").and_then(|m|m.current_monitor().ok().flatten()){
@@ -138,10 +151,16 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
  if let Some(local)=std::env::var_os("LOCALAPPDATA").filter(|_|isolated.is_none()){legacy::import(&mut db,&PathBuf::from(local).join("ExileDesk"))?;}
  let mut run:Run=get(&db,"run")?.and_then(|s|serde_json::from_str(&s).ok()).unwrap_or_default();run.running=false;
  let log=get(&db,"log")?.unwrap_or_default();
+ let connection=get(&db,"connection")?.and_then(|value|serde_json::from_str::<serde_json::Value>(&value).ok());
+ let market_host=connection.as_ref().and_then(|value|value["host"].as_str()).unwrap_or("http://127.0.0.1:4178");
+ app.manage(market_process::LocalMarket::start(&app.path().resource_dir()?,&dir,market_host));
  let mut engine=Engine{db,run,since:None,log,offset:0,pending:vec![],zone:String::new(),log_error:None,edit:false};
  engine.align_log();
  app.manage(Mutex::new(engine));
  hotkeys::init(app.handle())?;
+ for config in &app.config().app.windows {
+  tauri::WebviewWindowBuilder::from_config(app,config)?.build()?;
+ }
  let h=app.handle().clone();std::thread::spawn(move||{let mut counter=0;loop{
   std::thread::sleep(Duration::from_millis(500));
   let st=h.state::<Shared>();let mut e=st.lock().unwrap();
@@ -151,5 +170,10 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
   counter+=1;if counter%10==0&&e.run.running{let _=e.save();}
   drop(e);if report{let _=h.emit("changed",());}
  }});Ok(())
- }).on_window_event(|w,event|{if w.label()=="main"&&matches!(event,tauri::WindowEvent::CloseRequested{..}){if let Ok(e)=w.state::<Shared>().lock(){let _=e.save();}w.app_handle().exit(0);}})
- .invoke_handler(tauri::generate_handler![data_get,data_set,status,history,action,set_log,hud,open_craft_video,trade_link,hotkeys::hotkey_settings,hotkeys::set_hotkey]).run(tauri::generate_context!()).expect("Exile Desk");}
+ }).on_window_event(|w,event|{
+  if let tauri::WindowEvent::CloseRequested{api,..}=event{
+   if w.label()=="main"{if let Ok(e)=w.state::<Shared>().lock(){let _=e.save();}w.state::<market_process::LocalMarket>().stop();w.app_handle().exit(0);}
+   if w.label()=="overlay"{api.prevent_close();let _=overlay::open_overlay(w.app_handle().clone(),"hide".into());}
+  }
+ })
+ .invoke_handler(tauri::generate_handler![data_get,data_set,compare_set_craft_library,status,history,action,set_log,hud,open_craft_video,trade_link,overlay::open_overlay,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey]).run(tauri::generate_context!()).expect("Exile Desk");}

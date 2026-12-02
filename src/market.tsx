@@ -1,6 +1,7 @@
 import {TradeJournal} from './tradeJournal';
 import React, {useEffect, useState} from 'react';
-import {convertAmount, flip, rankLeagueStartCandidates, type Market, type Pair, type Point} from '../shared/market';
+import {convertAmount, divineQuote, flip, flipConversion, rankLeagueStartCandidates, type FlipCurrency, type Market, type Pair, type Point} from '../shared/market';
+import type {TradeExchange, TradePlan} from '../shared/tradeJournal';
 import {DEMO_LEAGUES, getDemoMarket} from './demoMarket';
 import {read, write} from './native';
 
@@ -22,6 +23,56 @@ function name(id: string) {
 }
 
 const pairKey = (p: Pick<Pair, 'base' | 'quote'>) => p.base + '|' + p.quote;
+
+async function retryDelay(signal: AbortSignal) {
+  if (signal.aborted) return;
+  await new Promise<void>(resolve => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 1500);
+    signal.addEventListener('abort', finish, {once: true});
+  });
+}
+
+const currencyIcons: Record<string, string> = {
+  CurrencyModValues: 'divine',
+  CurrencyRerollRare: 'chaos',
+  CurrencyAddModToRare: 'exalted',
+  CurrencyUpgradeToRare: 'alch',
+};
+
+function CurrencyIcon({id}: {id: string}) {
+  const icon = currencyIcons[id.split('/').at(-1) ?? ''];
+  return icon
+    ? <img className="currency-icon" src={`/icons/${icon}.png`} alt="" />
+    : <span className="currency-icon currency-placeholder" aria-hidden="true">◇</span>;
+}
+
+function PairName({base, quote}: Pick<Pair, 'base' | 'quote'>) {
+  return <span className="currency-pair">
+    <CurrencyIcon id={base} /> <span>{name(base)}</span>
+    <span className="currency-separator" aria-hidden="true">/</span>
+    <CurrencyIcon id={quote} /> <span>{name(quote)}</span>
+  </span>;
+}
+
+const marketViews = [
+  {id: 'overview', name: 'Пары', icon: 'divine'},
+  {id: 'signals', name: 'Движение', icon: 'chaos'},
+  {id: 'flip', name: 'Флип', icon: 'exalted'},
+  {id: 'journal', name: 'Журнал', icon: 'artificers'},
+] as const;
+
+const flipModes: readonly {id: string; label: string; currency: readonly [FlipCurrency, FlipCurrency]}[] = [
+  {id: 'ee', label: 'Exalted → Exalted', currency: ['Exalted Orb', 'Exalted Orb']},
+  {id: 'dd', label: 'Divine → Divine', currency: ['Divine Orb', 'Divine Orb']},
+  {id: 'ed', label: 'Exalted → Divine', currency: ['Exalted Orb', 'Divine Orb']},
+  {id: 'de', label: 'Divine → Exalted', currency: ['Divine Orb', 'Exalted Orb']},
+];
+const emptyTrade = ['', '', '1', '0', '5', '', '0'];
 
 function Chart({points}: {points: Point[]}) {
   if (!points.length) return <p>За выбранный период обменов нет.</p>;
@@ -70,8 +121,17 @@ export function MarketPage({host, token}: {host: string; token: string}) {
   const [rev, setRev] = useState(false);
   const [fav, setFav] = useState<string[]>([]);
   const [demoMode, setDemoMode] = useState(false);
-  const [values, setValues] = useState(['', '', '1', '0', '5', '', '0']);
+  const [values, setValues] = useState(emptyTrade);
+  const [flipMode, setFlipMode] = useState('pair');
+  const [exaltedRate, setExaltedRate] = useState('');
+  const [rateReference, setRateReference] = useState<{source: 'ggg' | 'demo'; hour: number}>();
   const [records, setRecords] = useState<string[]>([]);
+  const [view, setView] = useState<(typeof marketViews)[number]['id']>('overview');
+
+  useEffect(() => {
+    setExaltedRate('');
+    setRateReference(undefined);
+  }, [league, host, demoMode]);
 
   const request = async <T,>(path: string, signal: AbortSignal): Promise<T> => {
     const res = await fetch(host + path, {headers: token ? {Authorization: 'Bearer ' + token} : {}, signal});
@@ -95,14 +155,26 @@ export function MarketPage({host, token}: {host: string; token: string}) {
       }
       const ls = await read<string[]>('leagues:' + host, []);
       let live = ls;
-      try {
-        live = await request<string[]>('/v1/leagues', signal);
-        if (live.length) await write('leagues:' + host, live);
-        else throw Error('Сервер загружает архив');
-      } catch (e) {
-        if (!signal.aborted) {
-          setMsg(String(e) + (ls.length ? ' · последняя локальная копия' : ' · сервер цен не запущен (доступна демо-сводка)'));
+      const local = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host);
+      const attempts = local && !ls.length ? 6 : 1;
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+          const current = await request<string[]>('/v1/leagues', AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+          if (signal.aborted) return;
+          if (current.length) {
+            live = current;
+            await write('leagues:' + host, live);
+            break;
+          }
+          setMsg('Рынок загружает историю GGG. На первом запуске это может занять время.');
+        } catch (e) {
+          if (signal.aborted) return;
+          const status = attempt < attempts ? 'Проверяю подключение к локальному рынку…' :
+            String(e) + (ls.length ? ' · последняя локальная копия' : ' · доступна демо-сводка');
+          setMsg(status);
         }
+        if (attempt < attempts) await retryDelay(signal);
+        if (signal.aborted) return;
       }
       const previous = await read('league', '');
       if (!signal.aborted) {
@@ -172,8 +244,24 @@ export function MarketPage({host, token}: {host: string; token: string}) {
   const selected = pair.split('|');
   const base = name(selected[rev ? 1 : 0] ?? '');
   const quote = name(selected[rev ? 0 : 1] ?? '');
+  const mode = flipModes.find(item => item.id === flipMode);
+  const buyCurrency = mode?.currency[0] ?? quote;
+  const sellCurrency = mode?.currency[1] ?? quote;
+  const crossCurrency = buyCurrency !== sellCurrency;
+  const exaltedPerDivine = Number(exaltedRate.trim().replace(',', '.'));
+  const salePerBuy = mode ? flipConversion(...mode.currency, exaltedPerDivine) : 1;
+  const referenceQuote = data?.league === league ? divineQuote(data.pairs) : null;
   const [buy, sell, qty, cost, drop, depth, gold] = values.map(Number);
-  const calc = flip(buy, sell, qty, cost, drop, values[5] === '' ? null : depth);
+  const calc = base && salePerBuy !== null ? flip(buy, sell, qty, cost, drop, values[5] === '' ? null : depth, salePerBuy) : null;
+  const perGold = calc && gold > 0 ? calc.net / gold * 10_000 : NaN;
+  const profitPerGold = Number.isFinite(perGold) ? perGold : null;
+  const exchange: TradeExchange | undefined = crossCurrency && salePerBuy !== null
+    ? {buyCurrency, salePerBuy, exaltedPerDivine, source: rateReference?.source ?? 'manual', hour: rateReference?.hour}
+    : undefined;
+  const draft: TradePlan | null = calc && league && Number.isSafeInteger(qty) && Number.isFinite(buy * qty + cost)
+    && Number.isFinite(gold) && gold >= 0
+    ? {league, base, quote: sellCurrency, quantity: qty, buy, sell, cost, gold, exchange}
+    : null;
   const sample = data?.points.at(-1);
   const p =
     data?.league === league && sample?.base === selected[rev ? 1 : 0] && sample?.quote === selected[rev ? 0 : 1]
@@ -188,7 +276,11 @@ export function MarketPage({host, token}: {host: string; token: string}) {
 
   const shown = (data?.pairs ?? [])
     .filter(p => [name(p.base), name(p.quote)].join(' ').toLowerCase().includes(filter.toLowerCase()))
-    .sort((a, b) => Number(fav.includes(league + '|' + pairKey(b))) - Number(fav.includes(league + '|' + pairKey(a))));
+    .sort((a, b) => {
+      const priority = (entry: Pair) =>
+        Number(pairKey(entry) === pair) * 2 + Number(fav.includes(league + '|' + pairKey(entry)));
+      return priority(b) - priority(a);
+    });
 
   const movers = (data?.league === league ? data.pairs : [])
     .filter(p => p.previousRate && p.previousRate > 0)
@@ -201,20 +293,30 @@ export function MarketPage({host, token}: {host: string; token: string}) {
   function selectPair(nextPair: Pair) {
     setPair(pairKey(nextPair));
     setRev(false);
-    setValues(['', '', '1', '0', '5', '', '0']);
+    setValues(emptyTrade);
     save('pair:' + league, pairKey(nextPair));
+  }
+
+  function reversePair() {
+    setRev(!rev);
+    setValues(emptyTrade);
+  }
+
+  function openPair(nextPair: Pair) {
+    selectPair(nextPair);
+    setView('overview');
   }
 
   return (
     <>
-      <div className="actions">
+      <div className="market-toolbar">
         <select
           aria-label="Лига"
           value={league}
           onChange={e => {
             setLeague(e.target.value);
             setPair('');
-            setValues(['', '', '1', '0', '5', '', '0']);
+            setValues(emptyTrade);
             save('league', e.target.value);
           }}
         >
@@ -233,16 +335,20 @@ export function MarketPage({host, token}: {host: string; token: string}) {
         >
           {demoMode ? 'Вернуться к live-серверу' : 'Загрузить демо-сводку'}
         </button>
-        <small>{demoMode ? 'Демо-сводка (офлайн)' : 'GGG Currency Exchange'}</small>
+        <small>{demoMode ? 'Демо-сводка' : 'GGG Currency Exchange · исполненные обмены'}</small>
       </div>
+      <nav className="market-views" aria-label="Режимы рынка">
+        {marketViews.map(item => <button key={item.id} aria-pressed={view === item.id} onClick={() => setView(item.id)}>
+          <img src={`/icons/${item.icon}.png`} alt="" />{item.name}
+        </button>)}
+      </nav>
       {msg && <p role="status">{msg}</p>}
 
-      <section>
+      {view === 'signals' && <><section className="market-signals">
         <details open={candidates.length > 0}>
           <summary>Отбор кандидатов старта лиги · ликвидность и сдвиг курса</summary>
           <p>
-            Ранжирование по исходному обороту и часовому сдвигу курса. Нажми на пару, чтобы сразу открыть график и расчёт
-            сделки.
+            Ранжирование по обороту и часовому сдвигу курса. Выбери пару, чтобы открыть график.
           </p>
           {candidates.length > 0 ? (
             <table className="item-differences">
@@ -260,7 +366,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                 {candidates.map(c => (
                   <tr key={pairKey(c.pair)}>
                     <td>
-                      {name(c.pair.base)} / {name(c.pair.quote)}
+                      <PairName {...c.pair} />
                     </td>
                     <td>{fmt(c.pair.rate)}</td>
                     <td className={(c.hourlyChangePct ?? 0) > 0 ? 'delta-pos' : (c.hourlyChangePct ?? 0) < 0 ? 'delta-neg' : ''}>
@@ -269,7 +375,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                     <td>{fmt(c.pair.baseVolume)}</td>
                     <td>{c.reason}</td>
                     <td>
-                      <button type="button" onClick={() => selectPair(c.pair)}>
+                      <button type="button" onClick={() => openPair(c.pair)}>
                         Открыть
                       </button>
                     </td>
@@ -289,13 +395,13 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           <p>До 12 пар с наибольшим изменением среднего курса между двумя соседними часами.</p>
           <div className="heatmap">
             {movers.map(({pair: mp, change}) => (
-              <button key={pairKey(mp)} className={change > 0 ? 'gain' : change < 0 ? 'loss' : ''} onClick={() => selectPair(mp)}>
+              <button key={pairKey(mp)} className={change > 0 ? 'gain' : change < 0 ? 'loss' : ''} onClick={() => openPair(mp)}>
                 <strong>
                   {change > 0 ? '+' : ''}
                   {fmt(change)}%
                 </strong>
                 <span>
-                  {name(mp.base)} / {name(mp.quote)}
+                  <PairName {...mp} />
                 </span>
                 <small>
                   {fmt(mp.previousRate!)} → {fmt(mp.rate)}
@@ -305,17 +411,17 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           </div>
           {!movers.length && <p>Нет сопоставимых данных за два соседних часа.</p>}
         </details>
-      </section>
+      </section></>}
 
-      <div className="marketgrid">
+      {view === 'overview' && <div className="marketgrid">
         <section>
           <h2>Валютные пары</h2>
           <input placeholder="Найти валюту" value={filter} onChange={e => setFilter(e.target.value)} />
           <div className="pairlist">
             {shown.map(item => (
               <button key={pairKey(item)} className={pairKey(item) === pair ? 'chosen' : ''} onClick={() => selectPair(item)}>
-                {fav.includes(league + '|' + pairKey(item)) ? '★ ' : ''}
-                {name(item.base)} <small>/ {name(item.quote)}</small>
+                <PairName {...item} />
+                {fav.includes(league + '|' + pairKey(item)) && <span aria-label="В избранном">★</span>}
               </button>
             ))}
           </div>
@@ -324,15 +430,13 @@ export function MarketPage({host, token}: {host: string; token: string}) {
         <section>
           <small>Исполненные обмены · 24 часа</small>
           <h2>
-            {base || 'Выбери пару'} {quote && ' / ' + quote}
+            {pair ? <PairName base={selected[rev ? 1 : 0]} quote={selected[rev ? 0 : 1]} /> : 'Выбери пару'}
           </h2>
           <div className="metric">{p ? fmt(p.rate) : '—'}</div>
-          <small>
-            {quote} за 1 {base}
-          </small>
+          {pair && <small>{quote} за 1 {base}</small>}
           <label>
-            Конвертер · сумма в {base}
-            <input inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} />
+            {pair ? `Конвертер · сумма в ${base}` : 'Конвертер валют'}
+            <input disabled={!p} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} />
           </label>
           <output aria-live="polite">{equivalent === null ? '—' : '≈ ' + fmt(equivalent) + ' ' + quote}</output>
           <Chart points={p ? data?.points ?? [] : []} />
@@ -346,10 +450,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           <div className="actions">
             <button
               disabled={!pair}
-              onClick={() => {
-                setRev(!rev);
-                setValues(['', '', '1', '0', '5', '', '0']);
-              }}
+              onClick={reversePair}
             >
               ⇄ Направление
             </button>
@@ -363,14 +464,62 @@ export function MarketPage({host, token}: {host: string; token: string}) {
             >
               {fav.includes(favId) ? '★ В избранном' : '☆ В избранное'}
             </button>
+            <button disabled={!pair} className="primary" onClick={() => setView('flip')}>Рассчитать флип</button>
           </div>
         </section>
-      </div>
+      </div>}
 
-      <section>
+      {view === 'flip' && <section>
         <h2>Расчёт сделки</h2>
+        <div className="market-toolbar">
+          <select aria-label="Валютная пара для флипа" value={pair} onChange={e => {
+            const target = data?.pairs.find(item => pairKey(item) === e.target.value);
+            if (target) selectPair(target);
+          }}>
+            {!pair && <option value="">Выбери валютную пару</option>}
+            {pair && !data?.pairs.some(item => pairKey(item) === pair) &&
+              <option value={pair}>{name(selected[0])} / {name(selected[1])}</option>}
+            {data?.pairs.map(item => <option key={pairKey(item)} value={pairKey(item)}>
+              {name(item.base)} / {name(item.quote)}
+            </option>)}
+          </select>
+          <button disabled={!pair} onClick={reversePair}>⇄ Направление</button>
+          {pair && <PairName base={selected[rev ? 1 : 0]} quote={selected[rev ? 0 : 1]} />}
+        </div>
         <div className="fields">
-          {['Покупка за единицу', 'Продажа за единицу', 'Количество', 'Расходы в валюте', 'Снижение цены, %', 'Спрос по этой цене', 'Золото'].map(
+          <label>Валюта покупки → продажи
+            <select value={flipMode} onChange={event => {
+              setFlipMode(event.target.value);
+              setValues(emptyTrade);
+            }}>
+              <option value="pair">Валюта выбранной пары</option>
+              {flipModes.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+          </label>
+          {crossCurrency && <label>Курс · Exalted Orb за 1 Divine Orb
+            <input inputMode="decimal" value={exaltedRate} onChange={event => {
+              setExaltedRate(event.target.value);
+              setRateReference(undefined);
+            }} />
+          </label>}
+        </div>
+        {crossCurrency && <div className="market-toolbar">
+          {referenceQuote && <button onClick={() => {
+            setExaltedRate(String(referenceQuote.rate));
+            setRateReference({source: demoMode ? 'demo' : 'ggg', hour: referenceQuote.hour});
+          }}>Взять курс из {demoMode ? 'демо-сводки' : 'сводки GGG'}</button>}
+          {rateReference && <small>{rateReference.source === 'demo' ? 'Демо-сводка' : 'GGG'} · час {new Date(rateReference.hour * 1000).toLocaleString('ru')}</small>}
+          {salePerBuy === null && <small>Для расчёта нужен положительный курс Exalted/Divine.</small>}
+        </div>}
+        <p>{base ? `Цены заявки за 1 ${base} вводятся вручную.` : 'Выбери валютную пару.'} Золото учитывается отдельно.</p>
+        <div className="fields">
+          {[
+            buyCurrency ? `Покупка за единицу, ${buyCurrency}` : 'Покупка за единицу',
+            sellCurrency ? `Продажа за единицу, ${sellCurrency}` : 'Продажа за единицу',
+            'Количество',
+            buyCurrency ? `Расходы, ${buyCurrency}` : 'Расходы в валюте покупки',
+            'Снижение цены, %', 'Спрос по этой цене', 'Золото',
+          ].map(
             (label, i) => (
               <label key={label}>
                 {label}
@@ -388,61 +537,41 @@ export function MarketPage({host, token}: {host: string; token: string}) {
         </div>
         {calc && (
           <>
+            <div className="market-results">
+              <div><small>Плановая прибыль</small><strong>{fmt(calc.net)} {sellCurrency}</strong></div>
+              <div><small>Безубыточность за единицу</small><strong>{fmt(calc.breakEven)} {sellCurrency}</strong></div>
+              <div><small>При снижении цены</small><strong>{fmt(calc.stress)} {sellCurrency}</strong></div>
+              {profitPerGold !== null && <div>
+                <small>Прибыль на 10 000 золота</small><strong>{fmt(profitPerGold)} {sellCurrency}</strong>
+              </div>}
+            </div>
             <p>
-              Прибыль <strong>{fmt(calc.net)} {quote}</strong> · безубыточность {fmt(calc.breakEven)} · при снижении{' '}
-              {fmt(calc.stress)}
-              <br />
               Запас {fmt(calc.margin * 100)}% · {calc.remaining === null ? 'Спрос не указан' : 'Остаток ' + fmt(calc.remaining) + ' ' + base} · золото{' '}
               {fmt(gold)}
             </p>
             <button
-              disabled={!p}
+              disabled={!league}
               onClick={() => {
-                const next = [
-                  new Date().toLocaleString() +
-                    ' · ' +
-                    league +
-                    ' · ' +
-                    base +
-                    ' / ' +
-                    quote +
-                    ' · ' +
-                    qty +
-                    ' × ' +
-                    buy +
-                    ' → ' +
-                    sell +
-                    ' · итог ' +
-                    fmt(calc.net) +
-                    ' · золото ' +
-                    gold,
-                  ...records,
-                ];
+                const next = [[
+                  new Date().toLocaleString(), league, base,
+                  `${qty} × ${buy} ${buyCurrency} → ${sell} ${sellCurrency}`,
+                  exchange && `курс ${exchange.exaltedPerDivine} Exalted за Divine`,
+                  `итог ${fmt(calc.net)} ${sellCurrency}`, `золото ${gold}`,
+                ].filter(Boolean).join(' · '), ...records];
                 setRecords(next);
                 save('trades', next);
               }}
             >
               Сохранить расчёт
             </button>
+            <button type="button" onClick={() => setView('journal')}>К позициям и продажам</button>
           </>
         )}
-      </section>
+      </section>}
 
-      <TradeJournal
+      {view === 'journal' && <><TradeJournal
         league={league}
-        draft={
-          calc &&
-          league &&
-          base &&
-          quote &&
-          Number.isSafeInteger(qty) &&
-          Number.isFinite(buy * qty + cost) &&
-          Number.isFinite(calc.net) &&
-          Number.isFinite(gold) &&
-          gold >= 0
-            ? {league, base, quote, quantity: qty, buy, sell, cost, gold}
-            : null
-        }
+        draft={draft}
       />
       {records.length > 0 && (
         <section>
@@ -451,7 +580,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
             <p key={i}>{r}</p>
           ))}
         </section>
-      )}
+      )}</>}
     </>
   );
 }

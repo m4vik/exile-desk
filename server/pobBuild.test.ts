@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {distributeBuildHints, estimateSwapImpact, parsePobBuildXml} from '../shared/pobBuild.ts';
+import {compareWeaponDps, distributeBuildHints, parsePobBuildXml, splitStepHint} from '../shared/pobBuild.ts';
 
 const SAMPLE_POB_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <PathOfBuilding>
@@ -54,27 +54,48 @@ test('parsePobBuildXml извлекает класс, восхождение, д
   assert.ok(!gemNames.includes('Disabled Gem'));
 });
 
-test('distributeBuildHints распределяет камни PoB2 по актам и не дублирует при повторном вызове', () => {
+test('PoB2 показывает камни после сплита входа в город и сохраняет текст маршрута', () => {
   const profile = parsePobBuildXml(SAMPLE_POB_XML);
   const steps = [
     {name: 'Лагерь Клирфелл', zone: 'Clearfell Encampment', hint: 'Стартовый визит.'},
-    {name: 'Караван', zone: 'The Ardura Caravan', hint: 'Второй акт.'},
+    {name: 'Выйти в Clearfell', zone: 'Clearfell', hint: 'Проверь торговца. · Камни билда: Старый список'},
+    {name: 'Войти в Vastiri', zone: 'Vastiri Outskirts', hint: 'Путь к каравану.'},
+    {name: 'Караван', zone: 'G2_town', hint: 'Второй акт.'},
+    {name: 'Выйти к воротам', zone: 'The Halani Gates', hint: 'Поговори с Asala.'},
+    {name: 'Войти в Sandswept Marsh', zone: 'Sandswept Marsh', hint: 'Путь к Зиккурату.'},
     {name: 'Зиккурат', zone: 'Ziggurat Encampment', hint: 'Третий акт.'},
+    {name: 'Выйти в джунгли', zone: 'Jungle Ruins', hint: 'Проверь фласку.'},
     {name: 'Кингсмарч', zone: 'Kingsmarch', hint: 'Четвёртый акт.'},
+    {name: 'Отплыть на остров', zone: 'Whakapanu Island', hint: 'Поговори с Makoru.'},
   ];
   const first = distributeBuildHints(steps, profile);
-  assert.match(first.steps[0].hint, /Lightning Arrow/);
-  assert.match(first.steps[0].hint, /Martial Tempo/);
-  assert.match(first.steps[1].hint, /Primal Armament/);
-  assert.match(first.steps[2].hint, /Cast on Shock/);
-  assert.match(first.steps[3].hint, /Herald of Thunder/);
+  assert.equal(first.steps[0].hint, steps[0].hint);
+  assert.deepEqual(splitStepHint(first.steps[1].hint), {
+    route: 'Проверь торговца.',
+    build: 'Lightning Arrow, Martial Tempo, Lightning Rod',
+  });
+  assert.equal(first.steps[2].hint, steps[2].hint);
+  assert.match(first.steps[4].hint, /Primal Armament/);
+  assert.equal(first.steps[5].hint, steps[5].hint);
+  assert.match(first.steps[7].hint, /Cast on Shock/);
+  assert.match(first.steps[9].hint, /Herald of Thunder/);
+  assert.deepEqual(first.unassignedGems, []);
 
   // Applying a second time must not duplicate [PoB2] hints
   const second = distributeBuildHints(first.steps, profile);
   assert.deepEqual(second.steps, first.steps);
 });
 
-test('estimateSwapImpact считает прямой вклад статов и линейный DPS оружия', () => {
+test('поздние камни остаются вне подсказок, когда нужного города нет в маршруте', () => {
+  const profile = parsePobBuildXml(SAMPLE_POB_XML);
+  const steps = [{name: 'Vastiri', zone: 'Vastiri Outskirts', hint: 'Поговори с Hooded One.'}];
+  const result = distributeBuildHints(steps, profile);
+  assert.deepEqual(result.steps, steps);
+  assert.deepEqual(result.assignedByAct, {});
+  assert.deepEqual(result.unassignedGems, profile.gems.map(gem => gem.name));
+});
+
+test('DPS оружия сравнивается по двум полным описаниям', () => {
   const baseline = `Rarity: Rare
 Old Bow
 Dualstring Bow
@@ -95,17 +116,6 @@ Attacks per Second: 1.25
 +95 to maximum Life
 +35% to Fire Resistance`;
 
-  const impact = estimateSwapImpact(baseline, candidate, {FullDPS: 20000, Life: 1500, FireResist: 50});
-  assert.equal(impact.weaponDpsRatio, 50);
-  const weaponDps = impact.metrics.find(m => m.id === 'weapon_dps');
-  assert.equal(weaponDps?.before, 75);
-  assert.equal(weaponDps?.after, 112.5);
-  const estBuild = impact.metrics.find(m => m.id === 'est_build_dps');
-  assert.equal(estBuild?.kind, 'estimate');
-  assert.equal(estBuild?.after, 30000);
-  const life = impact.metrics.find(m => m.id === 'life');
-  assert.equal(life?.delta, 50);
-  assert.equal(life?.after, 1550);
-  const fire = impact.metrics.find(m => m.id === 'fire');
-  assert.equal(fire?.delta, 15);
+  assert.deepEqual(compareWeaponDps(baseline, candidate), {before: 75, after: 112.5, delta: 37.5});
+  assert.equal(compareWeaponDps(baseline, candidate.replace('Attacks per Second: 1.25', '')), null);
 });

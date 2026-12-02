@@ -21,6 +21,8 @@ export type CraftItem = {
   corrupted?: boolean;
   implicit?: string;
   extraSocket?: boolean;
+  sockets?: number;
+  socketLimit?: 0 | 1 | 2;
   mods: Modifier[];
 };
 export type Operation =
@@ -37,6 +39,8 @@ export type Operation =
   | 'omen_sinistral_annul'
   | 'omen_dextral_annul'
   | 'essence'
+  | 'perfect_essence'
+  | 'artificer'
   | 'vaal';
 
 export type Outcome = {
@@ -90,25 +94,17 @@ function addModifier(item: CraftItem, pool: Entry[], side?: Side, targetGroup?: 
 
 function lowestLevelRemovals(item: CraftItem, pool: Entry[]): Outcome[] {
   if (item.corrupted) return [];
-  const poolMinByName = new Map<string, number>();
-  for (const entry of pool) {
-    if (entry.minLevel !== undefined) {
-      const existing = poolMinByName.get(entry.name);
-      if (existing === undefined || entry.minLevel < existing) {
-        poolMinByName.set(entry.name, entry.minLevel);
-      }
-    }
-  }
   const removable = item.mods
-    .map((mod, index) => ({
-      mod,
-      index,
-      reqLevel: mod.minLevel ?? poolMinByName.get(mod.name) ?? 1,
-    }))
+    .map((mod, index) => {
+      const levels = new Set(pool.filter(entry => entry.name === mod.name && entry.group === mod.group &&
+        entry.side === mod.side).map(entry => entry.minLevel));
+      const [inferred] = levels;
+      return {mod, index, reqLevel: mod.minLevel ?? (levels.size === 1 ? inferred : undefined)};
+    })
     .filter(row => !row.mod.protected);
 
-  if (!removable.length) return [];
-  const minLvl = Math.min(...removable.map(r => r.reqLevel));
+  if (!removable.length || removable.some(row => row.reqLevel === undefined)) return [];
+  const minLvl = Math.min(...removable.map(r => r.reqLevel!));
   return removable
     .filter(r => r.reqLevel === minLvl)
     .map(({mod, index}) => ({
@@ -116,6 +112,54 @@ function lowestLevelRemovals(item: CraftItem, pool: Entry[]): Outcome[] {
       weight: 1,
       item: {...item, mods: item.mods.filter((_, n) => n !== index)},
     }));
+}
+
+function replacements(removals: Outcome[], pool: Entry[], group?: string): Outcome[] {
+  const branches = removals.map(removal => ({
+    removed: removal.mod,
+    outcomes: addModifier(removal.item, pool, undefined, group),
+  }));
+  const weights = branches.map(branch => branch.outcomes.reduce((sum, outcome) => sum + outcome.weight, 0));
+  if (weights.some(weight => weight <= 0 || !Number.isFinite(weight))) return [];
+  return branches.flatMap((branch, index) => branch.outcomes.map(outcome => ({
+    ...outcome,
+    removed: branch.removed,
+    weight: outcome.weight / weights[index] / removals.length,
+  })));
+}
+
+function alchemyBase(item: CraftItem): CraftItem | undefined {
+  if (item.corrupted || item.rarity === 'rare' || item.mods.some(mod => mod.protected)) return undefined;
+  return {...item, rarity: 'rare', limit: item.rareLimit ?? 3, mods: []};
+}
+
+function canCompleteAlchemy(item: CraftItem, pool: Entry[]) {
+  const missing = 4 - item.mods.length;
+  if (missing === 0) return true;
+  const available = addModifier(item, pool);
+  const prefixes = new Set(available.filter(entry => entry.mod.side === 'prefix').map(entry => entry.mod.group));
+  const suffixes = new Set(available.filter(entry => entry.mod.side === 'suffix').map(entry => entry.mod.group));
+  const prefixCapacity = item.limit - item.mods.filter(mod => mod.side === 'prefix').length;
+  const suffixCapacity = item.limit - item.mods.filter(mod => mod.side === 'suffix').length;
+  return new Set([...prefixes, ...suffixes]).size >= missing &&
+    Math.min(prefixCapacity, prefixes.size) + Math.min(suffixCapacity, suffixes.size) >= missing;
+}
+
+export function canRollAlchemy(item: CraftItem, pool: Entry[]) {
+  const base = alchemyBase(item);
+  return base !== undefined && canCompleteAlchemy(base, pool);
+}
+
+export function rollAlchemy(item: CraftItem, pool: Entry[], random: () => number): Outcome | undefined {
+  let base = alchemyBase(item);
+  if (!base || !canCompleteAlchemy(base, pool)) return undefined;
+  for (let index = 0; index < 4; index++) {
+    const candidates = addModifier(base, pool).filter(entry => canCompleteAlchemy(entry.item, pool));
+    const chosen = rollCraft(candidates, random());
+    if (!chosen) return undefined;
+    base = chosen.item;
+  }
+  return {mod: {name: '4 случайных модификатора', side: 'prefix', group: 'alchemy'}, item: base, weight: 1};
 }
 
 export function craftOutcomes(
@@ -132,31 +176,8 @@ export function craftOutcomes(
       if (item.rarity !== 'normal') return [];
       return addModifier({...item, rarity: 'magic', limit: 1}, pool, side);
 
-    case 'alchemy': {
-      if (item.rarity !== 'normal') return [];
-      const rareLimit = item.rareLimit ?? 3;
-      const rareBase: CraftItem = {...item, rarity: 'rare', limit: rareLimit, mods: []};
-      // Model Alchemy's primary guaranteed first-mod pool distribution + flag 4-mod rare roll
-      const firstOutcomes = addModifier(rareBase, pool, side);
-      return firstOutcomes.map(outcome => {
-        // Deterministically fill up to 4 total mods (2p/2s if available) for preview simulation
-        let cur = outcome.item;
-        const extras: Modifier[] = [];
-        for (let step = 0; step < 3; step++) {
-          const nextPool = addModifier(cur, pool);
-          if (!nextPool.length) break;
-          // Pick deterministic representative from remaining pool
-          const chosen = nextPool[(step * 7) % nextPool.length];
-          cur = chosen.item;
-          extras.push(chosen.mod);
-        }
-        return {
-          ...outcome,
-          item: cur,
-          note: extras.length ? `+ ещё ${extras.length} случ. модов` : undefined,
-        };
-      });
-    }
+    case 'alchemy':
+      return []; // Four-step sampling is handled by rollAlchemy.
 
     case 'annul':
       return removeModifier(item, side);
@@ -172,52 +193,21 @@ export function craftOutcomes(
         ? addModifier({...item, rarity: 'rare', limit: item.rareLimit ?? 3}, pool, side)
         : [];
 
-    case 'essence': {
-      if (!essenceGroup) return [];
-      if (item.rarity === 'normal') {
-        return addModifier({...item, rarity: 'magic', limit: 1}, pool, side, essenceGroup);
-      }
-      if (item.rarity === 'magic') {
-        return addModifier({...item, rarity: 'rare', limit: item.rareLimit ?? 3}, pool, side, essenceGroup);
-      }
-      return addModifier(item, pool, side, essenceGroup);
-    }
+    case 'essence':
+      return item.rarity === 'magic' && essenceGroup
+        ? addModifier({...item, rarity: 'rare', limit: item.rareLimit ?? 3}, pool, undefined, essenceGroup) : [];
+    case 'perfect_essence':
+      return item.rarity === 'rare' && essenceGroup
+        ? replacements(removeModifier(item), pool, essenceGroup) : [];
 
     case 'chaos': {
       if (item.rarity !== 'rare') return [];
-      const removals = removeModifier(item, side);
-      const branches = removals.map(removal => ({
-        removed: removal.mod,
-        outcomes: addModifier(removal.item, pool),
-      }));
-      const weights = branches.map(branch => branch.outcomes.reduce((sum, outcome) => sum + outcome.weight, 0));
-      if (weights.some(weight => weight <= 0 || !Number.isFinite(weight))) return [];
-      return branches.flatMap((branch, index) =>
-        branch.outcomes.map(outcome => ({
-          ...outcome,
-          removed: branch.removed,
-          weight: outcome.weight / weights[index] / removals.length,
-        })),
-      );
+      return replacements(removeModifier(item, side), pool);
     }
 
     case 'omen_whittling': {
       if (item.rarity !== 'rare') return [];
-      const removals = lowestLevelRemovals(item, pool);
-      const branches = removals.map(removal => ({
-        removed: removal.mod,
-        outcomes: addModifier(removal.item, pool),
-      }));
-      const weights = branches.map(branch => branch.outcomes.reduce((sum, outcome) => sum + outcome.weight, 0));
-      if (!removals.length || weights.some(weight => weight <= 0 || !Number.isFinite(weight))) return [];
-      return branches.flatMap((branch, index) =>
-        branch.outcomes.map(outcome => ({
-          ...outcome,
-          removed: branch.removed,
-          note: 'Whittling: удалён мод с мин. уровнем',
-          weight: outcome.weight / weights[index] / removals.length,
-        })),
-      );
+      return replacements(lowestLevelRemovals(item, pool), pool);
     }
 
     case 'exalt':
@@ -232,51 +222,26 @@ export function craftOutcomes(
     case 'augment':
       return item.rarity === 'magic' ? addModifier(item, pool, side) : [];
 
+    case 'artificer': {
+      const sockets = item.sockets ?? 0;
+      if (!item.socketLimit || sockets >= item.socketLimit) return [];
+      return [{mod: {name: '+1 гнездо', side: 'prefix', group: 'socket'}, weight: 1,
+        item: {...item, sockets: sockets + 1}}];
+    }
+
     case 'vaal': {
-      // PoE 2 Vaal Orb model: 4 equal-weight (25% each) high-level corruption outcomes
-      const corruptedBase: CraftItem = {...item, corrupted: true};
-      const results: Outcome[] = [
-        {
-          mod: {name: 'Без изменений (Осквернён)', side: 'prefix', group: 'vaal_nothing'},
-          weight: 25,
-          item: corruptedBase,
-          note: 'Модификаторы сохранены, предмет заблокирован',
-        },
-        {
-          mod: {name: 'Осквернённый имплицит (Vaal Enchant)', side: 'prefix', group: 'vaal_enchant'},
-          weight: 25,
-          item: {...corruptedBase, implicit: 'Corrupted Enchantment'},
-          note: 'Добавлен особый Vaal-имплицит',
-        },
-        {
-          mod: {name: 'Дополнительное гнездо / качество', side: 'suffix', group: 'vaal_socket'},
-          weight: 25,
-          item: {...corruptedBase, extraSocket: true},
-          note: 'Добавлено гнездо сверх лимита (для брони/оружия)',
-        },
+      const result = (name: string, group: string, outcome: Partial<CraftItem> = {}): Outcome => ({
+        mod: {name, group, side: 'prefix'}, weight: 1, item: {...item, ...outcome, corrupted: true},
+      });
+      const outcomes = [
+        result('Осквернение без изменений', 'vaal_nothing'),
+        result('Новый энчант · значение неизвестно', 'vaal_enchant', {implicit: 'Энчант не указан'}),
+        result('Изменились модификаторы или их значения · результат не указан', 'vaal_unresolved'),
       ];
-      // 4th branch: reroll 1-2 mods if rare & pool available, else brick/divine shift
-      const chaosPool = item.rarity === 'rare' ? removeModifier(item) : [];
-      if (chaosPool.length > 0 && pool.length > 0) {
-        const afterRemove = chaosPool[0].item;
-        const added = addModifier(afterRemove, pool);
-        const rerolledItem = added[0] ? {...added[0].item, corrupted: true} : corruptedBase;
-        results.push({
-          mod: {name: 'Переролл модификаторов (Осквернение)', side: 'suffix', group: 'vaal_reroll'},
-          removed: chaosPool[0].mod,
-          weight: 25,
-          item: rerolledItem,
-          note: 'Случайная замена 1–3 модов',
-        });
-      } else {
-        results.push({
-          mod: {name: 'Изменение роллов (Divine ±22%)', side: 'suffix', group: 'vaal_rolls'},
-          weight: 25,
-          item: corruptedBase,
-          note: 'Диапазон значений сдвинут за пределы нормы',
-        });
+      if (item.socketLimit && item.sockets !== undefined) {
+        outcomes.push(result('+1 гнездо при осквернении', 'vaal_socket', {sockets: item.sockets + 1, extraSocket: true}));
       }
-      return results;
+      return outcomes;
     }
   }
 }
@@ -345,19 +310,22 @@ export function readAffixes(text: string, weighted: true): Entry[];
 export function readAffixes(text: string, weighted: boolean) {
   return text.split(/\r?\n/).flatMap<Modifier | Entry>((line, index) => {
     if (!line.trim()) return [];
-    const [side, group, name, last, ...extra] = line.split('|').map(s => s.trim());
+    const [side, group, name, last, lock, ...extra] = line.split('|').map(s => s.trim());
+    const minLevel = !weighted && last !== undefined && last !== 'lock' ? Number(last) : undefined;
     if (
       (side !== 'prefix' && side !== 'suffix') ||
       !group ||
       !name ||
       extra.length ||
       (weighted
-        ? !last || !Number.isFinite(Number(last)) || Number(last) <= 0
-        : last !== undefined && last !== 'lock')
+        ? !last || lock !== undefined || !Number.isFinite(Number(last)) || Number(last) <= 0
+        : (minLevel !== undefined && (!Number.isInteger(minLevel) || minLevel < 1 || minLevel > 100)) ||
+          (lock !== undefined && (minLevel === undefined || lock !== 'lock')))
     ) {
       throw Error('Проверь формат строки ' + (index + 1) + '.');
     }
     const mod: Modifier = {side, group, name};
-    return weighted ? [{...mod, weight: Number(last)}] : [{...mod, protected: last === 'lock'}];
+    return weighted ? [{...mod, weight: Number(last)}] :
+      [{...mod, ...(minLevel === undefined ? {} : {minLevel}), protected: last === 'lock' || lock === 'lock'}];
   });
 }

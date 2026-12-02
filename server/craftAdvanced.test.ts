@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {analyzeCraftGoal, craftOutcomes, type CraftItem, type Entry} from '../shared/craftSimulation.ts';
+import {analyzeCraftGoal, canRollAlchemy, craftOutcomes, rollAlchemy, type CraftItem, type Entry} from '../shared/craftSimulation.ts';
 import {BUILTIN_CRAFT_POOLS} from '../shared/craftPresets.ts';
 
 const POOL: Entry[] = [
@@ -17,13 +17,20 @@ test('Transmute, Alchemy и Essence соблюдают редкость и це�
   assert.equal(transmuted[0].item.rarity, 'magic');
   assert.equal(transmuted[0].item.limit, 1);
 
-  const alch = craftOutcomes(normal, 'alchemy', POOL);
-  assert.equal(alch.length, 4);
-  assert.equal(alch[0].item.rarity, 'rare');
-  assert.equal(alch[0].item.mods.length, 4);
+  const magic = transmuted[0].item;
+  assert.ok(canRollAlchemy(normal, POOL));
+  const alch = rollAlchemy({...magic, mods: [{side: 'suffix', group: 'old', name: 'Old suffix'}]}, POOL, () => 0.5);
+  assert.equal(alch?.item.rarity, 'rare');
+  assert.equal(alch?.item.mods.length, 4);
+  assert.ok(alch?.item.mods.every(mod => mod.group !== 'old'));
+  assert.equal(rollAlchemy(normal, POOL.slice(0, 3), () => 0), undefined);
 
-  const essence = craftOutcomes(normal, 'essence', POOL, undefined, 'life');
-  assert.deepEqual(essence.map(o => o.mod.group), ['life']);
+  const essence = craftOutcomes(magic, 'essence', POOL, undefined, 'mana');
+  assert.deepEqual(essence.map(o => o.mod.group), ['mana']);
+  assert.deepEqual(craftOutcomes(normal, 'essence', POOL, undefined, 'mana'), []);
+  const perfect = craftOutcomes(essence[0].item, 'perfect_essence', POOL, undefined, 'stun');
+  assert.equal(perfect.length, 2);
+  assert.ok(perfect.every(outcome => outcome.mod.group === 'stun' && outcome.item.mods.length === 2));
 });
 
 test('Omen of Whittling удаляет модификатор с наименьшим требуемым уровнем', () => {
@@ -42,6 +49,8 @@ test('Omen of Whittling удаляет модификатор с наимень�
   assert.ok(outcomes.length > 0);
   // Every outcome must remove Stun Recovery (minLevel 10), never Life (70) or Fire Res (65)
   assert.ok(outcomes.every(o => o.removed?.name === 'Stun Recovery'));
+  assert.deepEqual(craftOutcomes({...rare, mods: [...rare.mods, {name: 'Unresolved', side: 'prefix', group: 'other'}]},
+    'omen_whittling', POOL), []);
 });
 
 test('Sinistral/Dextral Exalt и Annul ограничивают сторону операции', () => {
@@ -62,12 +71,19 @@ test('Sinistral/Dextral Exalt и Annul ограничивают сторону �
   assert.equal(sinAnnul.length, 1);
 });
 
-test('Vaal Orb блокирует дальнейшие операции и возвращает 4 исхода', () => {
+test('Artificer respects the socket limit and Vaal socket recording requires a socketable base', () => {
   const rare: CraftItem = {name: 'Ring', rarity: 'rare', limit: 3, level: 82, mods: [{side: 'prefix', group: 'life', name: 'Life T1'}]};
   const vaaled = craftOutcomes(rare, 'vaal', POOL);
-  assert.equal(vaaled.length, 4);
+  assert.ok(vaaled.every(outcome => outcome.mod.group !== 'vaal_socket'));
   assert.ok(vaaled.every(o => o.item.corrupted === true));
   assert.deepEqual(craftOutcomes(vaaled[0].item, 'exalt', POOL), []);
+  const bow: CraftItem = {...rare, name: 'Bow', socketLimit: 2, sockets: 1};
+  const [socketed] = craftOutcomes(bow, 'artificer', []);
+  assert.equal(socketed.item.sockets, 2);
+  assert.deepEqual(craftOutcomes(socketed.item, 'artificer', []), []);
+  const corruption = craftOutcomes(socketed.item, 'vaal', []).find(outcome => outcome.mod.group === 'vaal_socket');
+  assert.equal(corruption?.item.sockets, 3);
+  assert.deepEqual(craftOutcomes(corruption!.item, 'artificer', []), []);
 });
 
 test('analyzeCraftGoal считает вероятность, среднее число попыток, 90% порог и бюджет', () => {

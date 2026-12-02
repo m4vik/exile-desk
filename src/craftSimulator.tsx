@@ -1,34 +1,40 @@
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   analyzeCraftGoal,
+  canRollAlchemy,
   craftOutcomes,
   readAffixes,
+  rollAlchemy,
   rollCraft,
   type CraftItem,
-  type Entry,
   type Operation,
   type Rarity,
   type Side,
 } from '../shared/craftSimulation';
 import {BUILTIN_CRAFT_POOLS} from '../shared/craftPresets';
 import {readCraftPool, type CraftPool} from '../shared/craftPool';
-import {read, write} from './native';
+import {
+  CRAFT_MECHANICS_VERSION, MAX_CRAFT_EXPORT_BYTES, findCraftRecipeStep, readCraftProject, sameCraftRecipeStep, writeCraftProject,
+  type CraftLibrary, type CraftProject, type CraftRecipeStep, type CraftStep, type SavedCraftProject,
+} from '../shared/craftProject';
+import {call, read} from './native';
 
-type Step = {item: CraftItem; label: string};
-type Branch = {name: string; steps: Step[]};
-type Project = {
-  pool: Entry[];
-  poolInfo?: Omit<CraftPool, 'entries'>;
-  branches: Branch[];
-  branch: number;
-  step: number;
-};
+const LIBRARY_KEY = 'craft-project-library-v1';
 
-const KEY = 'craft-simulator';
+async function loadLibrary(): Promise<{state: CraftLibrary; raw: string | null}> {
+  const raw = await call<string | null>('data_get', {key: LIBRARY_KEY});
+  if (raw !== null) return {raw, state: JSON.parse(raw) as CraftLibrary};
+  const legacy = await read<CraftProject | null>('craft-simulator', null);
+  const projects = legacy ? [{
+    id: 'migrated', title: legacy.branches[0]?.steps[0]?.item.name ?? 'Предыдущий проект',
+    project: {...legacy, mechanicsVersion: CRAFT_MECHANICS_VERSION},
+  }] : [];
+  return {raw, state: {active: projects[0]?.id ?? '', projects}};
+}
 
 const OPERATIONS: Record<Operation, string> = {
   transmute: 'Orb of Transmutation (Normal → Magic)',
-  alchemy: 'Orb of Alchemy (Normal → Rare 4 mods)',
+  alchemy: 'Orb of Alchemy (Normal / Magic → Rare, 4 мода)',
   augment: 'Orb of Augmentation (Magic +1)',
   regal: 'Regal Orb (Magic → Rare +1)',
   exalt: 'Exalted Orb (Rare +1)',
@@ -39,15 +45,25 @@ const OPERATIONS: Record<Operation, string> = {
   omen_dextral_exalt: 'Omen of Dextral Exaltation (+Суффикс)',
   omen_sinistral_annul: 'Omen of Sinistral Annulment (−Префикс)',
   omen_dextral_annul: 'Omen of Dextral Annulment (−Суффикс)',
-  essence: 'Essence (целевой мод из группы)',
-  vaal: 'Vaal Orb (Осквернение · 4 исхода)',
+  essence: 'Lesser / Normal / Greater Essence (Magic → Rare)',
+  perfect_essence: 'Perfect Essence (Rare · замена мода)',
+  artificer: "Artificer's Orb (+1 гнездо)",
+  vaal: 'Vaal Orb (запись исхода осквернения)',
 };
 
 const fmtNum = (n: number, digits = 2) => n.toLocaleString('ru', {maximumFractionDigits: digits});
 const fmtPct = (p: number) => p.toLocaleString('ru', {style: 'percent', maximumFractionDigits: 2});
 
-export function CraftSimulator() {
-  const [project, setProject] = useState<Project | null>(null);
+export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?: CraftRecipeStep}) {
+  const [library, setLibrary] = useState<CraftLibrary>({active: '', projects: []});
+  const rawLibrary = useRef<string | null>(null);
+  const saving = useRef(false);
+  const simulator = useRef<HTMLElement>(null);
+  const handledJump = useRef<CraftRecipeStep>(undefined);
+  const entry = library.projects.find(project => project.id === library.active);
+  const project = entry?.project;
+  const [title, setTitle] = useState('');
+  const [message, setMessage] = useState('');
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -62,14 +78,18 @@ export function CraftSimulator() {
   const [side, setSide] = useState<Side | ''>('');
   const [essenceGroup, setEssenceGroup] = useState('');
   const [goalGroups, setGoalGroups] = useState<string[]>([]);
-  const [attemptCost, setAttemptCost] = useState('0.05');
+  const [attemptCost, setAttemptCost] = useState('');
+  const [socketLimit, setSocketLimit] = useState<0 | 1 | 2>(0);
+  const [sockets, setSockets] = useState('0');
+  const [vaalOutcome, setVaalOutcome] = useState('');
 
   useEffect(() => {
     let live = true;
-    void read<Project | null>(KEY, null).then(
-      data => {
+    void loadLibrary().then(
+      ({state,raw}) => {
         if (live) {
-          setProject(data);
+          rawLibrary.current = raw;
+          setLibrary(state);
           setReady(true);
         }
       },
@@ -82,17 +102,90 @@ export function CraftSimulator() {
     };
   }, []);
 
-  async function save(next: Project) {
+  useEffect(() => {setTitle(entry?.title ?? '');}, [entry?.id, entry?.title]);
+
+  useEffect(() => {
+    if (!ready || busy || !jump || handledJump.current === jump) return;
+    handledJump.current = jump;
+    simulator.current?.scrollIntoView({block: 'start'});
+    const found = findCraftRecipeStep(library, jump);
+    if (!found) {
+      setError('');
+      setMessage('С этим шагом рецепта пока не связано состояние предмета.');
+      return;
+    }
+    if (found.id === library.active && found.branch === project?.branch && found.step === project?.step) {
+      setMessage('Открыто связанное состояние предмета.');
+      return;
+    }
+    const projects = library.projects.map(row => row.id === found.id
+      ? {...row, project: {...row.project, branch: found.branch, step: found.step}}
+      : row);
+    void saveLibrary({active: found.id, projects}, 'Открыто связанное состояние предмета.');
+  }, [jump, ready, busy, library]);
+
+  async function saveLibrary(next: CraftLibrary, success = '') {
+    if (saving.current) return;
+    saving.current = true;
     setBusy(true);
     setError('');
+    setMessage('');
     try {
-      await write(KEY, next);
-      setProject(next);
+      const value = JSON.stringify(next);
+      if (!await call<boolean>('compare_set_craft_library', {expected: rawLibrary.current, value})) {
+        const latest = await loadLibrary();
+        rawLibrary.current = latest.raw;
+        setLibrary(latest.state);
+        throw Error('Библиотека изменилась в другом окне. Загружена актуальная версия. Повтори действие.');
+      }
+      rawLibrary.current = value;
+      setLibrary(next);
+      setMessage(success);
     } catch (e) {
       setError(String(e));
     } finally {
+      saving.current = false;
       setBusy(false);
     }
+  }
+
+  function save(next: CraftProject, success?: string) {
+    if (!entry) return;
+    void saveLibrary({...library, projects: library.projects.map(row =>
+      row.id === entry.id ? {...row, project: next} : row)}, success);
+  }
+
+  function add(next: Omit<SavedCraftProject, 'id'>, action: string) {
+    const id = crypto.randomUUID();
+    return saveLibrary({active: id, projects: [{...next, id}, ...library.projects]}, action);
+  }
+
+  async function importProject(file: File) {
+    const expected = rawLibrary.current;
+    try {
+      if (file.size > MAX_CRAFT_EXPORT_BYTES) throw Error('Файл проекта должен быть не больше 8 МБ.');
+      const importedProject = readCraftProject(await file.text());
+      if (rawLibrary.current !== expected) throw Error('Библиотека изменилась во время импорта. Открой файл ещё раз.');
+      await add(importedProject, 'Проект импортирован отдельной записью.');
+    } catch (error) {
+      setMessage('');
+      setError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function downloadProject() {
+    if (!entry) return;
+    const data = new Blob([writeCraftProject(entry)], {type: 'application/json'});
+    if (data.size > MAX_CRAFT_EXPORT_BYTES) {
+      setError('Проект превышает лимит импорта 8 МБ.');
+      return;
+    }
+    const url = URL.createObjectURL(data);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = (entry.title.replace(/[^\p{L}\p{N}_ -]/gu, '_').slice(0, 60).trim() || 'exile-desk-craft') + '.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
   function loadBuiltinPool(id: string) {
@@ -108,6 +201,8 @@ export function CraftSimulator() {
     setBase(chosen.base);
     setLevel(String(chosen.defaultItemLevel));
     setKind(chosen.kind);
+    setSocketLimit(chosen.id === 'bow-055' ? 2 : chosen.id === 'boots-055' ? 1 : 0);
+    setSockets('0');
     setError('');
   }
 
@@ -120,6 +215,10 @@ export function CraftSimulator() {
       const name = imported?.base ?? base.trim();
       if (!name) throw Error('Укажи название базы.');
       const itemLevel = level.trim() ? Number(level) : undefined;
+      const currentSockets = Number(sockets);
+      if (socketLimit && (!sockets.trim() || !Number.isInteger(currentSockets) || currentSockets < 0 || currentSockets > socketLimit)) {
+        throw Error('Укажи текущее число гнёзд от 0 до лимита базы.');
+      }
       if (
         (imported && itemLevel === undefined) ||
         (itemLevel !== undefined && (!Number.isSafeInteger(itemLevel) || itemLevel < 1 || itemLevel > 100))
@@ -132,21 +231,26 @@ export function CraftSimulator() {
       ) {
         throw Error('Проверь лимиты слотов и уникальность групп.');
       }
-      const initial: Step = {
-        item: {name, rarity, limit, rareLimit, level: itemLevel, mods: affixes},
+      const initial: CraftStep = {
+        item: {name, rarity, limit, rareLimit, level: itemLevel, mods: affixes,
+          socketLimit, sockets: socketLimit ? currentSockets : 0},
         label: 'Исходный предмет',
       };
-      const poolInfo = imported ? {base: imported.base, patch: imported.patch, source: imported.source} : undefined;
+      const poolInfo = imported ? {base: imported.base, patch: imported.patch, source: imported.source,
+        weightsVerified: imported.weightsVerified} : undefined;
       const entries = imported?.entries ?? readAffixes(pool, true);
       setGoalGroups([]);
+      setVaalOutcome('');
+      setAttemptCost('');
       setOperation(rarity === 'normal' ? 'transmute' : rarity === 'magic' ? 'augment' : 'exalt');
-      void save({
+      void add({title: name, project: {
+        mechanicsVersion: CRAFT_MECHANICS_VERSION,
         pool: entries,
         poolInfo,
         branches: [{name: 'Основная ветка', steps: [initial]}],
         branch: 0,
         step: 0,
-      });
+      }}, 'Новый проект сохранён.');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -155,31 +259,49 @@ export function CraftSimulator() {
   const branch = project?.branches[project.branch];
   const step = branch && project ? branch.steps[project.step] : undefined;
   const poolGroups = project ? [...new Set(project.pool.map(e => e.group))] : [];
-  const activeEssence = essenceGroup || poolGroups[0] || '';
-  const outcomes = step
+  const activeEssence = poolGroups.includes(essenceGroup) ? essenceGroup : poolGroups[0] || '';
+  const isEssence = operation === 'essence' || operation === 'perfect_essence';
+  const readOnly = Boolean(project?.mechanicsVersion && project.mechanicsVersion !== CRAFT_MECHANICS_VERSION);
+  const outcomes = step && !readOnly
     ? craftOutcomes(
         step.item,
         operation,
         project!.pool,
         side || undefined,
-        operation === 'essence' ? activeEssence : undefined,
+        isEssence ? activeEssence : undefined,
       )
     : [];
   const total = outcomes.reduce((sum, entry) => sum + entry.weight, 0);
   const unknownWeightEntries = project?.pool.filter(e => e.weightUnknown) ?? [];
 
   const parsedCost = attemptCost.trim() ? Number(attemptCost.replace(',', '.')) : undefined;
+  const validCost = parsedCost === undefined || (Number.isFinite(parsedCost) && parsedCost >= 0);
+  const knownWeights = !readOnly && project?.poolInfo?.weightsVerified === true && !unknownWeightEntries.length && !side &&
+    ['transmute', 'augment', 'regal', 'exalt', 'omen_sinistral_exalt', 'omen_dextral_exalt'].includes(operation);
+  const canApply = !readOnly && (operation === 'alchemy'
+    ? Boolean(step && project && canRollAlchemy(step.item, project.pool))
+    : operation === 'vaal'
+      ? outcomes.some(outcome => outcome.mod.group === vaalOutcome)
+      : outcomes.length > 0 && Number.isFinite(total));
+  const costHistory = branch?.steps.slice(1, (project?.step ?? 0) + 1) ?? [];
+  const recordedCost = costHistory.reduce((total, entry) => total + (entry.cost ?? 0), 0);
+  const unknownCosts = costHistory.filter(entry => entry.cost === undefined).length;
   const goalAnalysis =
-    step && goalGroups.length > 0
+    step && knownWeights && goalGroups.length > 0
       ? analyzeCraftGoal(outcomes, goalGroups, parsedCost, project?.pool)
       : null;
 
   function roll() {
-    if (!project || !branch) return;
-    const result = rollCraft(outcomes, Math.random());
+    if (!project || !branch || !step || !validCost || !canApply) return;
+    const result = operation === 'alchemy'
+      ? rollAlchemy(step.item, project.pool, Math.random)
+      : operation === 'vaal'
+        ? outcomes.find(outcome => outcome.mod.group === vaalOutcome)
+        : rollCraft(outcomes, Math.random());
     if (!result) return;
     const change = result.removed ? `− ${result.removed.name} / + ${result.mod.name}` : result.mod.name;
-    const steps = [...branch.steps.slice(0, project.step + 1), {item: result.item, label: `${OPERATIONS[operation].split(' (')[0]} · ${change}`}];
+    const steps = [...branch.steps.slice(0, project.step + 1),
+      {item: result.item, label: `${OPERATIONS[operation].split(' (')[0]} · ${change}`, cost: parsedCost}];
     const diverged = project.step < branch.steps.length - 1;
     const branches = diverged
       ? [...project.branches, {name: 'Вариант ' + (project.branches.length + 1), steps}]
@@ -191,18 +313,54 @@ export function CraftSimulator() {
     setGoalGroups(prev => (prev.includes(group) ? prev.filter(g => g !== group) : [...prev, group]));
   }
 
+  function linkRecipe() {
+    if (!project || !branch || !step || !recipe) return;
+    const steps = branch.steps.map((entry, index) => index === project.step ? {...entry, recipe} : entry);
+    const branches = project.branches.map((entry, index) => index === project.branch ? {...entry, steps} : entry);
+    save({...project, branches}, 'Состояние предмета привязано к шагу рецепта.');
+  }
+
   return (
-    <section>
+    <section ref={simulator}>
       <details open>
-        <summary>Симулятор крафта · PoE 2 (14 операций, Омены, вероятности и бюджет)</summary>
+        <summary>Симулятор крафта · PoE 2</summary>
         <p>
           Выбери встроенный версионированный пул PoE 2 (патч 0.5.5), импортируй собственный JSON или задай моды вручную.
-          Веса с пометкой неизвестных отображаются явно, чтобы не скрывать допущения модели.
+          Встроенные пулы подходят для тренировки. Числовой прогноз доступен для поддерживаемых операций с подтверждёнными весами.
         </p>
 
         <fieldset disabled={!ready || busy} style={{border: 0, padding: 0, margin: 0}}>
+          <div className="fields">
+            <label>
+              Проект крафта
+              <select value={library.active} disabled={!library.projects.length} onChange={event => {
+                setGoalGroups([]);
+                setAttemptCost('');
+                setVaalOutcome('');
+                void saveLibrary({...library, active: event.target.value});
+              }}>
+                {!library.projects.length && <option value="">Пока нет проектов</option>}
+                {library.projects.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
+              </select>
+            </label>
+            {entry && <label>Название проекта<input value={title} onChange={event => setTitle(event.target.value)} /></label>}
+          </div>
+          <div className="actions">
+            {entry && <>
+              <button type="button" disabled={!title.trim() || title.trim() === entry.title}
+                onClick={() => void saveLibrary({...library, projects: library.projects.map(row =>
+                  row.id === entry.id ? {...row, title: title.trim()} : row)}, 'Название сохранено.')}>Сохранить название</button>
+              <button type="button" onClick={downloadProject}>Экспортировать проект</button>
+            </>}
+            <label className="file">Импорт проекта JSON<input type="file" accept=".json,application/json" onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void importProject(file);
+            }}/></label>
+          </div>
+          {message && <p role="status">{message}</p>}
           <details open={!project}>
-            <summary>Настройка базы и пула модификаторов</summary>
+            <summary>Новый проект · база и пул модификаторов</summary>
 
             <div className="actions">
               <select
@@ -232,6 +390,8 @@ export function CraftSimulator() {
                         .text()
                         .then(text => {
                           setImported(readCraftPool(text));
+                          setSocketLimit(0);
+                          setSockets('0');
                           setError('');
                         })
                         .catch(err => setError(err instanceof Error ? err.message : String(err)));
@@ -254,6 +414,21 @@ export function CraftSimulator() {
 
             <div className="fields">
               <label>
+                Лимит гнёзд базы
+                <select value={socketLimit} onChange={event => {
+                  setSocketLimit(Number(event.target.value) as 0 | 1 | 2);
+                  setSockets('0');
+                }}>
+                  <option value={0}>Гнёзда не заданы</option>
+                  <option value={1}>1 гнездо</option>
+                  <option value={2}>2 гнезда</option>
+                </select>
+              </label>
+              {socketLimit > 0 && <label>
+                Текущие гнёзда
+                <input type="number" min={0} max={socketLimit} value={sockets} onChange={event => setSockets(event.target.value)} />
+              </label>}
+              <label>
                 База
                 <input readOnly={!!imported} value={imported?.base ?? base} onChange={e => setBase(e.target.value)} />
               </label>
@@ -275,7 +450,7 @@ export function CraftSimulator() {
 
             {kind !== 'normal' && (
               <label>
-                Стартовые модификаторы предмета · сторона | группа | название | lock
+                Стартовые модификаторы · сторона | группа | название | minLevel | lock
                 <textarea
                   rows={3}
                   placeholder="prefix | life | +100 to Maximum Life"
@@ -306,6 +481,7 @@ export function CraftSimulator() {
                     base: 'Expert Boots',
                     patch: '0.5.5',
                     source: 'Источник весов',
+                    weightsVerified: false,
                     entries: [{side: 'prefix', group: 'movement_speed', name: '35% Movement Speed', weight: 500, minLevel: 82}],
                   },
                   null,
@@ -317,9 +493,7 @@ export function CraftSimulator() {
             <button
               className="primary"
               type="button"
-              onClick={() => {
-                if (!project || confirm('Заменить текущую симуляцию со всеми ветками?')) create();
-              }}
+              onClick={create}
             >
               Создать виртуальный предмет
             </button>
@@ -336,22 +510,30 @@ export function CraftSimulator() {
                   </h2>
                   <small>
                     {step.item.level !== undefined ? `ilvl ${step.item.level}` : 'ilvl не указан'}
-                    {project.poolInfo ? ` · патч ${project.poolInfo.patch} · ${project.poolInfo.source}` : ''}
+                    {project.mechanicsVersion ? ` · механики ${project.mechanicsVersion}` : ''}
+                    {project.poolInfo ? ` · пул ${project.poolInfo.patch} · ${project.poolInfo.source}` : ''}
                     {' · '}Префиксы {step.item.mods.filter(m => m.side === 'prefix').length}/{step.item.limit} · Суффиксы{' '}
                     {step.item.mods.filter(m => m.side === 'suffix').length}/{step.item.limit}
                   </small>
                 </div>
               </div>
+              {readOnly && <p>История доступна для просмотра. Для новых операций нужны механики {project.mechanicsVersion}.</p>}
+              {step.recipe && <p>Рецепт «{step.recipe.title}», шаг {step.recipe.position + 1} · {step.recipe.text}</p>}
+              {recipe && !sameCraftRecipeStep(step.recipe, recipe) && <button type="button" onClick={linkRecipe}>
+                Связать со шагом {recipe.position + 1} рецепта «{recipe.title}»
+              </button>}
 
               {unknownWeightEntries.length > 0 && (
                 <p role="status">
-                  Внимание: {unknownWeightEntries.length} мод(ов) в пуле имеют неподтверждённый вес (
-                  {unknownWeightEntries.map(e => e.name).join(', ')}). Вероятности приведены с ориентировочным весом.
+                  Неподтверждённые веса в пуле: {unknownWeightEntries.map(e => e.name).join(', ')}.
                 </p>
               )}
 
               {step.item.implicit && <p>Имплицит: <strong>{step.item.implicit}</strong></p>}
-              {step.item.extraSocket && <p>Осквернение: <strong>+1 дополнительное гнездо</strong></p>}
+              {step.item.socketLimit ? <p>Гнёзда для усилителей · {step.item.sockets ?? 0}/{step.item.socketLimit}</p> : null}
+              {step.item.extraSocket && <p>Осквернение · добавлено гнездо</p>}
+              {costHistory.length > 0 && <p>Расход до этого шага · {fmtNum(recordedCost, 3)} Divine учтено
+                {unknownCosts > 0 ? ` · шагов без цены: ${unknownCosts}` : ''}</p>}
 
               {step.item.mods.length === 0 ? (
                 <p>На предмете пока нет модификаторов. Примени Transmutation, Alchemy или Essence.</p>
@@ -413,7 +595,12 @@ export function CraftSimulator() {
                 </label>
                 <label>
                   Операция / Валюта
-                  <select value={operation} onChange={e => setOperation(e.target.value as Operation)}>
+                  <select value={operation} onChange={e => {
+                    setOperation(e.target.value as Operation);
+                    setAttemptCost('');
+                    setVaalOutcome('');
+                    setSide('');
+                  }}>
                     {Object.entries(OPERATIONS).map(([id, label]) => (
                       <option key={id} value={id}>
                         {label}
@@ -421,7 +608,7 @@ export function CraftSimulator() {
                     ))}
                   </select>
                 </label>
-                {operation === 'essence' ? (
+                {isEssence ? (
                   <label>
                     Целевая группа Essence
                     <select value={activeEssence} onChange={e => setEssenceGroup(e.target.value)}>
@@ -432,7 +619,15 @@ export function CraftSimulator() {
                       ))}
                     </select>
                   </label>
-                ) : (
+                ) : operation === 'vaal' ? (
+                  <label>
+                    Фактический исход осквернения
+                    <select value={vaalOutcome} onChange={event => setVaalOutcome(event.target.value)}>
+                      <option value="">Выбери исход</option>
+                      {outcomes.map(outcome => <option key={outcome.mod.group} value={outcome.mod.group}>{outcome.mod.name}</option>)}
+                    </select>
+                  </label>
+                ) : ['exalt','transmute','augment','regal','chaos','annul'].includes(operation) ? (
                   <label>
                     {operation === 'chaos' ? 'Сторона удаления' : 'Ограничение стороны'}
                     <select value={side} onChange={e => setSide(e.target.value as Side | '')}>
@@ -441,14 +636,19 @@ export function CraftSimulator() {
                       <option value="suffix">Только суффиксы</option>
                     </select>
                   </label>
-                )}
+                ) : null}
+                <label>
+                  Стоимость операции, Divine
+                  <input inputMode="decimal" value={attemptCost} onChange={e => setAttemptCost(e.target.value)}
+                    aria-invalid={!validCost} placeholder="Необязательно" />
+                </label>
               </div>
 
               <div className="actions">
                 <button
                   className="primary"
                   type="button"
-                  disabled={!outcomes.length || !Number.isFinite(total)}
+                  disabled={!canApply || !validCost}
                   onClick={roll}
                 >
                   {project.step < branch.steps.length - 1
@@ -457,19 +657,23 @@ export function CraftSimulator() {
                 </button>
               </div>
 
-              {outcomes.length === 0 && (
-                <p>Для текущей редкости/слотов и выбранной операции нет доступных исходов.</p>
+              {operation === 'alchemy' && canApply && <p>Модель последовательно выбирает четыре мода из пула. Вероятность комбинаций в игре пока не рассчитана.</p>}
+              {operation === 'vaal' && outcomes.length > 0 && <p>Запиши наблюдаемый исход. Вес и точные значения осквернения зависят от базы.</p>}
+              {!canApply && (operation !== 'vaal' || !outcomes.length) && (
+                <p>{operation === 'omen_whittling'
+                  ? 'Для Whittling нужны известные уровни всех снимаемых модов и допустимые замены.'
+                  : 'Для текущего предмета и пула нет доступного исхода.'}</p>
               )}
 
-              {outcomes.length > 0 && (
+              {outcomes.length > 0 && operation !== 'vaal' && (
                 <details>
-                  <summary>Все возможные исходы и вероятности · {outcomes.length}</summary>
+                  <summary>Исходы в выбранной модели · {outcomes.length}</summary>
                   <table className="item-differences">
                     <thead>
                       <tr>
                         <th>Исход</th>
                         <th>Примечание</th>
-                        <th>Шанс</th>
+                        {knownWeights && <th>Шанс в пуле</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -480,7 +684,7 @@ export function CraftSimulator() {
                             {mod.name}
                           </td>
                           <td>{note ?? '—'}</td>
-                          <td>{fmtPct(weight / total)}</td>
+                          {knownWeights && <td>{fmtPct(weight / total)}</td>}
                         </tr>
                       ))}
                     </tbody>
@@ -488,7 +692,7 @@ export function CraftSimulator() {
                 </details>
               )}
 
-              <details open>
+              {knownWeights && <details open>
                 <summary>Калькулятор цели и ожидаемого бюджета</summary>
                 <p>Отметь целевые группы модов, чтобы рассчитать шанс попадания за 1 попытку, среднее число попыток и бюджет.</p>
                 <div className="segmented">
@@ -503,15 +707,6 @@ export function CraftSimulator() {
                     </button>
                   ))}
                 </div>
-                <label>
-                  Стоимость 1 попытки операции, Divine
-                  <input
-                    inputMode="decimal"
-                    value={attemptCost}
-                    onChange={e => setAttemptCost(e.target.value)}
-                    placeholder="0.05"
-                  />
-                </label>
                 {goalAnalysis && (
                   <div className="stat-strip">
                     <div>
@@ -538,7 +733,7 @@ export function CraftSimulator() {
                     </div>
                   </div>
                 )}
-              </details>
+              </details>}
             </div>
           )}
         </fieldset>

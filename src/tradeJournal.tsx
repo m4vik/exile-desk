@@ -12,10 +12,15 @@ function Position({value,busy,onSale}:{value:TradePosition;busy:boolean;onSale:(
  const [cost,setCost]=useState('');
  const [error,setError]=useState('');
  const result=positionResult(value);
+ const exchange=value.exchange;
+ const buyCurrency=exchange?.buyCurrency??value.quote;
  return <details>
   <summary>{value.base} / {value.quote} · {value.league} · {new Date(value.at).toLocaleString('ru')}</summary>
   <p>В позиции {money(result.remaining)} из {money(value.quantity)} {value.base}. Плановая прибыль {money(result.target)} {value.quote}.</p>
-  <p>Покупка по {money(value.buy)} {value.quote} за единицу · расходы {money(value.cost)} {value.quote} · золото {money(value.gold)}.</p>
+  <p>Покупка по {money(value.buy)} {buyCurrency} за единицу · расходы {money(value.cost)} {buyCurrency} · золото {money(value.gold)}.</p>
+  {exchange&&<p>На момент расчёта 1 Divine Orb = {money(exchange.exaltedPerDivine)} Exalted Orb · {
+   exchange.source==='manual'?'ручной курс':exchange.source==='demo'?'демо-сводка':'GGG Currency Exchange'
+  }{exchange.hour!==undefined?' · '+new Date(exchange.hour*1000).toLocaleString('ru'):''}.</p>}
   <p>Реализовано {money(result.realized)} {value.quote} с учётом себестоимости проданной части и расходов на её продажу.</p>
   {value.sales.map((sale,i)=><p key={i}>{new Date(sale.at).toLocaleString('ru')} · {sale.quantity} × {money(sale.price)} {value.quote} · расходы {money(sale.cost)}</p>)}
   {result.remaining>0&&<form onSubmit={event=>{
@@ -25,8 +30,8 @@ function Position({value,busy,onSale}:{value:TradePosition;busy:boolean;onSale:(
   }}>
    <div className="fields">
     <label>Продано<input inputMode="numeric" required value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
-    <label>Фактическая цена за единицу<input inputMode="decimal" required value={price} onChange={e=>setPrice(e.target.value)}/></label>
-    <label>Расходы на эту продажу<input inputMode="decimal" value={cost} onChange={e=>setCost(e.target.value)}/></label>
+    <label>Фактическая цена за единицу, {value.quote}<input inputMode="decimal" required value={price} onChange={e=>setPrice(e.target.value)}/></label>
+    <label>Расходы на эту продажу, {value.quote}<input inputMode="decimal" value={cost} onChange={e=>setCost(e.target.value)}/></label>
    </div>
    <button disabled={busy}>Записать продажу</button>
   </form>}

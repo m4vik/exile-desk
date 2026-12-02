@@ -1,7 +1,7 @@
 import {actFiveSixTemplate} from './actFiveSixRoute';
 import {actFourRoute} from './actFourRoute';
 import {interludeRoute} from './interludeRoute';
-import {CampaignPrep} from './campaignPrep';
+import {CampaignPrep, StarterHints} from './campaignPrep';
 import {actThreeRoute} from './actThreeRoute';
 import {actTwoRoute} from './actTwoRoute';
 import {actOneRoute, displayZone} from './actOneRoute';
@@ -12,6 +12,9 @@ import {ReferencesPage} from './references';
 import {Ritual} from './ritual';
 import {RouteBoard} from './routeBoard';
 import {HudPresets} from './hudPresets';
+import {HudStepHint} from './hudStepHint';
+import {QuickWheel} from './quickWheel';
+import {QuickPrice} from './quickPrice';
 import {HotkeySettings, shortcutLabel, type Bindings} from './hotkeys';
 import {RouteLibrary} from './routes';
 import {LootFilter} from './lootFilter';
@@ -40,9 +43,11 @@ import {Library, Items} from './tools';
 import './style.css';
 
 const hudMode = new URLSearchParams(location.search).has('hud');
+const overlayWindow = new URLSearchParams(location.search).has('overlay');
+if (hudMode || overlayWindow) document.documentElement.dataset.window = 'overlay';
 
 const TABS = [
-  {id: 'Кампания', glyph: '◷', icon: 'artificers', desc: 'Маршруты 0.5.5 / 1.0, PoB2 и таймер'},
+  {id: 'Кампания', glyph: '◷', icon: 'artificers', desc: 'Маршруты 0.5.5, стартеры, PoB2 и таймер'},
   {id: 'Рынок', glyph: '⇄', icon: 'divine', desc: 'Курсы валют, сканер и флипы'},
   {id: 'Предметы', glyph: '◇', icon: 'exalted', desc: 'Сравнение, PoB2-экипировка и сундук'},
   {id: 'Крафт', glyph: '⚒', icon: 'alch', desc: 'Рецепты, Омены, симулятор и бюджет'},
@@ -52,6 +57,8 @@ const TABS = [
   {id: 'Instilling', glyph: '❖', icon: 'divine', desc: 'Пассивки и Liquid Emotions'},
   {id: 'Справочники', glyph: '✦', icon: 'exalted', desc: 'Классы, бонусы, руны и убежища'},
 ] as const;
+const WHEEL_TOOLS = [...TABS.slice(0, 7), {id: 'Проверка', icon: 'divine'}];
+type OverlayLayout = 'compact' | 'expand' | 'price' | 'hide';
 
 function App() {
   const [page, setPage] = useState('Инструменты');
@@ -71,6 +78,27 @@ function App() {
   const [editor, setEditor] = useState(false);
   const [bindings, setBindings] = useState<Bindings>({});
   const [simZone, setSimZone] = useState('');
+  const [wheelOpen, setWheelOpen] = useState(overlayWindow);
+  const [priceRequest, setPriceRequest] = useState(0);
+  const [itemPreview, setItemPreview] = useState<{raw: string}>();
+
+  function overlayLayout(mode: 'toggle' | OverlayLayout, nextPage?: string) {
+    if (nextPage) {
+      setPage(nextPage);
+      setConfig(false);
+    }
+    if (isTauri()) {
+      guard(() => call('open_overlay', {mode}));
+    } else {
+      setPriceRequest(mode === 'price' ? request => request + 1 : 0);
+      setWheelOpen(current => mode === 'toggle' ? !current : mode === 'compact');
+    }
+  }
+
+  function openWheelTool(page: string) {
+    if (page === 'Проверка') overlayLayout('price');
+    else overlayLayout('expand', page);
+  }
 
   const guard = (f: () => Promise<unknown>) => {
     setError('');
@@ -133,24 +161,32 @@ function App() {
   const elapsed = (run?.elapsed ?? 0) + (run?.running ? Math.max(0, tick - anchor) : 0);
 
   useEffect(() => {
-    const sub = subscribe('dashboard', () => {
-      setPage('Инструменты');
-      setConfig(false);
+    if (!overlayWindow) return;
+    const sub = subscribe<OverlayLayout>('overlay-layout', layout => {
+      setWheelOpen(layout === 'compact');
+      setPriceRequest(layout === 'price' ? request => request + 1 : 0);
     });
-    return () => {
-      void sub.then(f => f());
-    };
+    return () => { void sub.then(f => f()); };
   }, []);
 
   // Browser keyboard shortcuts matching desktop defaults when running in Web mode
   useEffect(() => {
-    if (isTauri() || hudMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || !e.shiftKey) return;
-      if (e.code === 'Space') {
+      if (e.key === 'Escape' && (overlayWindow || wheelOpen || priceRequest) && !e.defaultPrevented) {
+        overlayLayout('hide');
+        return;
+      }
+      if (isTauri() || hudMode || e.repeat) return;
+      if (e.shiftKey && !e.altKey && !e.metaKey && e.code === 'Space' &&
+          !(e.target as HTMLElement).closest('input,textarea,select,[contenteditable="true"]')) {
         e.preventDefault();
-        setPage('Инструменты');
-        setConfig(false);
+        overlayLayout('toggle');
+        return;
+      }
+      if (!e.ctrlKey || !e.shiftKey) return;
+      if (e.code === 'KeyE') {
+        e.preventDefault();
+        overlayLayout('price');
       } else if (e.code === 'F9') {
         e.preventDefault();
         void call('action', {kind: 'split'});
@@ -164,7 +200,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [snap?.hudVisible, snap?.edit]);
+  }, [snap?.hudVisible, snap?.edit, wheelOpen, priceRequest]);
 
   const current = run?.steps[run.times.length];
   const sourceSteps = active ? run!.steps : steps;
@@ -177,7 +213,7 @@ function App() {
   const best =
     matchingReference ??
     history
-      .filter(h => h.build === (run?.build || build) && JSON.stringify(h.steps) === JSON.stringify(run?.steps.length ? run.steps : steps))
+      .filter(h => h.build === (run?.build || build) && sameRoute(h.steps, run?.steps.length ? run.steps : steps))
       .sort((a, b) => a.elapsed - b.elapsed)[0];
   const last = (run?.times.length ?? 0) - 1;
   const delta = best && last >= 0 ? run!.times[last] - best.times[last] : null;
@@ -190,6 +226,11 @@ function App() {
     });
 
   const showHud = (mode: string) => guard(() => call('hud', {mode}));
+
+  async function applyRouteHints(nextSteps: Step[]) {
+    if (!editor) await write('route', {build, steps: nextSteps});
+    setSteps(nextSteps);
+  }
 
   if (hudMode) {
     return (
@@ -209,15 +250,26 @@ function App() {
           {clock(elapsed)} <small>{deltaText}</small>
         </div>
         <strong>{current?.name || (run?.finished ? 'Финиш' : 'Ожидание старта')}</strong>
-        <div className="muted">{current?.hint}</div>
+        <HudStepHint hint={current?.hint} />
         {snap?.edit && <HudPresets onLock={() => showHud('view')} />}
         {error && <span>{error}</span>}
       </div>
     );
   }
 
+  const price = priceRequest > 0 && <QuickPrice
+    key={priceRequest} host={host} token={token}
+    shortcut={bindings.price && shortcutLabel(bindings.price.key)}
+    onClose={() => overlayLayout('hide')}
+    onItems={raw => { setItemPreview({raw}); overlayLayout('expand', 'Предметы'); }}
+  />;
   return (
-    <div className="app">
+    <>
+    {overlayWindow && wheelOpen && (
+      <QuickWheel tools={WHEEL_TOOLS} open={openWheelTool} onClose={() => overlayLayout('hide')} />
+    )}
+    {overlayWindow && price}
+    <div className={overlayWindow ? 'app app-overlay' : 'app'} hidden={overlayWindow && (wheelOpen || priceRequest > 0)}>
       <aside>
         <button
           className="brand"
@@ -259,12 +311,15 @@ function App() {
                 : 'Path of Exile 2 · мультитул и игровой оверлей'}
             </small>
           </div>
-          <button
-            className="primary"
-            onClick={() => showHud(snap?.hudVisible && !isTauri() ? 'hide' : 'view')}
-          >
-            {snap?.hudVisible && !isTauri() ? 'Скрыть HUD' : '↗ Открыть HUD'}
-          </button>
+          <div className="toolbar">
+            {overlayWindow ? <>
+              <button onClick={() => overlayLayout('compact')}>Быстрый выбор</button>
+              <button onClick={() => overlayLayout('hide')} aria-label="Закрыть игровой оверлей">×</button>
+            </> : <button onClick={() => overlayLayout('toggle')}>Игровой оверлей</button>}
+            <button onClick={() => showHud(snap?.hudVisible && !isTauri() ? 'hide' : 'view')}>
+              {snap?.hudVisible && !isTauri() ? 'Скрыть HUD' : 'Открыть HUD'}
+            </button>
+          </div>
         </header>
 
         {error && <p role="alert">{error}</p>}
@@ -309,7 +364,7 @@ function App() {
             <div className="sectionhead">
               <h2>Быстрый выбор раздела</h2>
               {bindings.dashboard && !bindings.dashboard.error && (
-                <small>Дашборд: {shortcutLabel(bindings.dashboard.key)}</small>
+                <small>Игровой оверлей · {shortcutLabel(bindings.dashboard.key)}</small>
               )}
             </div>
             <div className="tiles">
@@ -331,7 +386,7 @@ function App() {
         ) : page === 'Лут-фильтр' ? (
           <LootFilter host={host} token={token} />
         ) : page === 'Предметы' ? (
-          <Items host={host} token={token} />
+          <Items host={host} token={token} preview={itemPreview} />
         ) : page === 'Справочники' ? (
           <ReferencesPage />
         ) : page === 'Библиотека' || page === 'Крафт' ? (
@@ -430,16 +485,10 @@ function App() {
 
             {!active && !editor && <CampaignPrep />}
 
-            {!active && (
-              <BuildProfilePanel
-                steps={steps}
-                onApplyRoute={(title, nextSteps) => {
-                  setBuild(title);
-                  setSteps(nextSteps);
-                  void write('route', {build: title, steps: nextSteps});
-                }}
-              />
-            )}
+            {!active && <>
+              <StarterHints steps={steps} onApply={applyRouteHints} editing={editor} />
+              <BuildProfilePanel steps={steps} onApplyRoute={applyRouteHints} />
+            </>}
 
             {editor ? (
               <section>
@@ -517,6 +566,7 @@ function App() {
                     Акты 5–6 · шаблон 1.0
                   </button>
                 </div>
+                <small className="muted">Шаблон 1.0 предназначен для ручного заполнения. Зоны и автосплиты требуют проверки по Client.txt после релиза игры.</small>
 
                 <BuildImport
                   onImport={(title, gems) => {
@@ -579,7 +629,7 @@ function App() {
                     <span className="index">{String(i + 1).padStart(2, '0')}</span>
                     <div>
                       <strong>{s.name}</strong>
-                      <p>{s.hint}</p>
+                      <HudStepHint hint={s.hint} />
                     </div>
                     <small>{run?.times[i] !== undefined ? clock(run.times[i]) : s.zone ? 'Авто' : 'Вручную'}</small>
                   </div>
@@ -678,7 +728,14 @@ function App() {
           onSimulateZone={z => guard(() => call('simulate_zone', {zone: z}))}
         />
       )}
+      {!isTauri() && wheelOpen && (
+        <div className="wheel-preview">
+          <QuickWheel tools={WHEEL_TOOLS} open={openWheelTool} onClose={() => overlayLayout('hide')} />
+        </div>
+      )}
+      {!isTauri() && price && <div className="wheel-preview">{price}</div>}
     </div>
+    </>
   );
 }
 

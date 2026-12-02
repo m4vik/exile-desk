@@ -6,5 +6,6 @@ src-tauri/gen/
 .env
 .env.*
 /PROJECT-HISTORY.md
+/public/**/PROJECT-HISTORY*.md
 ExileDesk/*.exe
 ExileDesk/*.pdb

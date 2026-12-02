@@ -23,30 +23,37 @@ export async function readPobProfile(input: string): Promise<PobBuildProfile> {
   return parsePobBuildXml(xml);
 }
 
-export type GearSet = {id: string; title: string; slots: {name: string; text: string}[]};
-export type PobGear = {title: string; active: string; sets: GearSet[]; stats?: Record<string, number>};
+export type GearSet = {id: string; title: string; weaponSet?: 1 | 2; slots: {name: string; text: string}[]};
+export type PobGear = {title: string; active: string; sets: GearSet[]; sourceXml?: string};
 
 export async function readPobGear(input: string): Promise<PobGear> {
   const {doc, title, xml} = await openPob(input);
-  const profile = parsePobBuildXml(xml);
+  const {active, sets} = getPobGearSets(doc);
+  if (!sets.some(set => set.slots.length)) throw Error('В билде нет предметов, назначенных в слоты.');
+  return {title, active, sets, sourceXml: xml};
+}
+
+export function getPobGearSets(doc: Document): {active: string; sets: GearSet[]} {
   const items = doc.querySelector('PathOfBuilding > Items');
-  if (!items) throw Error('В билде нет экипировки.');
+  if (!items) return {active: '', sets: []};
+  const weaponFallback = doc.querySelector('PathOfBuilding > Build')?.getAttribute('activeWeaponSet') === '2' ? 2 : 1;
   const texts = new Map([...items.querySelectorAll(':scope > Item')].map(item => [item.getAttribute('id'), item.textContent?.trim() ?? '']));
   const groups = [...items.querySelectorAll(':scope > ItemSet')];
-  const sets = (groups.length ? groups : [items])
-    .map((group, i) => ({
+  const sets = (groups.length ? groups : [items]).map((group, i): GearSet => ({
       id: group.getAttribute('id') ?? String(i + 1),
       title: group.getAttribute('title') || 'Набор ' + (i + 1),
+      weaponSet: group.hasAttribute('useSecondWeaponSet')
+        ? group.getAttribute('useSecondWeaponSet') === 'true' ? 2 : 1
+        : weaponFallback,
       slots: [...group.querySelectorAll(':scope > Slot')].flatMap(slot => {
         const name = slot.getAttribute('name'),
           id = slot.getAttribute('itemId');
         const text = id && id !== '0' ? texts.get(id) : undefined;
         return name && text ? [{name, text}] : [];
       }),
-    }))
-    .filter(set => set.slots.length);
-  if (!sets.length) throw Error('В билде нет предметов, назначенных в слоты.');
-  return {title, active: items.getAttribute('activeItemSet') ?? sets[0].id, sets, stats: profile.stats};
+    }));
+  const active = items.getAttribute('activeItemSet');
+  return {active: sets.some(set => set.id === active) ? active! : sets[0].id, sets};
 }
 
 export const SAMPLE_POB_DEMO_XML = `<?xml version="1.0" encoding="UTF-8"?>
