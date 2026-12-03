@@ -37,7 +37,7 @@ export function QuickPrice({host, token, shortcut, onClose, onItems}: {
     {pending ? <p role="status">Читаю скопированный предмет…</p> : item ? <>
       <div className="price-item">
         <small>{[item.rarity, item.itemClass, item.itemLevel && `Уровень ${item.itemLevel}`, ...item.flags].filter(Boolean).join(' · ')}</small>
-        <h2><CurrencyIcon id={item.name} /> {item.name}</h2>
+        <h2><CurrencyIcon id={item.name} fallbackId={item.base} size={46} /> {item.name}</h2>
         {item.base && <p>{item.base}</p>}
       </div>
       <div className="actions price-actions">

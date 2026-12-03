@@ -4,10 +4,12 @@ use std::{collections::BTreeMap,sync::Mutex};
 use tauri::{AppHandle,Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt,Shortcut,ShortcutState};
 
-const DEFAULTS:[(&str,&str);5]=[
+const DEFAULTS:[(&str,&str);10]=[
  ("dashboard","Shift+Space"),("split","Control+Shift+F9"),
  ("toggle","Control+Shift+F10"),("edit","Control+Shift+F8"),
  ("price","Control+Shift+E"),
+ ("regex-menu","Control+Shift+R"),("regex-quick","Control+Shift+Y"),
+ ("regex-category-1",""),("regex-category-2",""),("regex-category-3",""),
 ];
 
 #[derive(Clone,Serialize)]
@@ -16,6 +18,10 @@ type Bindings=Mutex<BTreeMap<String,Binding>>;
 
 fn register(app:&AppHandle,key:Shortcut,command:String)->Result<(),String>{
  app.global_shortcut().on_shortcut(key,move |app,_,event|{
+  if command=="regex-quick"{
+   if event.state()==ShortcutState::Released {super::regex_shortcuts::quick(app);}
+   return
+  }
   if event.state()!=ShortcutState::Pressed{return}
   if command=="dashboard"{
    let _=super::overlay::open_overlay(app.clone(),"toggle".into());
@@ -23,6 +29,10 @@ fn register(app:&AppHandle,key:Shortcut,command:String)->Result<(),String>{
   }
   if command=="price"{
    let _=super::overlay::open_overlay(app.clone(),"price".into());
+   return
+  }
+  if command.starts_with("regex-"){
+   let _=super::overlay::open_overlay(app.clone(),command.clone());
    return
   }
   let state=app.state::<Shared>();
@@ -39,7 +49,7 @@ pub fn init(app:&AppHandle)->Result<(),String>{
  let state=app.state::<Shared>();
  for (command,default) in DEFAULTS{
   let key=get(&state.lock().map_err(err)?.db,&format!("shortcut-{command}"))?.unwrap_or_else(||default.into());
-  let error=key.parse::<Shortcut>().map_err(err).and_then(|shortcut|register(app,shortcut,command.into())).err();
+  let error=if key.is_empty(){None}else{key.parse::<Shortcut>().map_err(err).and_then(|shortcut|register(app,shortcut,command.into())).err()};
   bindings.insert(command.into(),Binding{key,error});
  }
  app.manage(Mutex::new(bindings));
@@ -50,25 +60,38 @@ pub fn init(app:&AppHandle)->Result<(),String>{
 pub async fn hotkey_settings(app:AppHandle)->Result<serde_json::Value,String>{
  let state=app.state::<Bindings>();
  let bindings=state.lock().map_err(err)?;
- serde_json::to_value(&*bindings).map_err(err)
+ let output=serde_json::to_value(&*bindings).map_err(err)?;
+ #[cfg(windows)]
+ {
+  let mode=app.state::<Mutex<Result<super::widescreen::Widescreen,String>>>();
+  let mode=mode.lock().map_err(err)?;
+  let mut output=output;
+  output["widescreen"]=serde_json::json!({"key":"F2","error":mode.as_ref().err()});
+  Ok(output)
+ }
+ #[cfg(not(windows))]
+ Ok(output)
 }
 
 #[tauri::command]
 pub async fn set_hotkey(app:AppHandle,command:String,key:String)->Result<(),String>{
  let default=DEFAULTS.iter().find(|(name,_)|*name==command).map(|(_,key)|*key).ok_or("Неизвестное действие")?;
  let key=if key.trim().is_empty(){default.to_owned()}else{key.trim().to_owned()};
- let next=key.parse::<Shortcut>().map_err(|_|"Формат сочетания: Control+Shift+F9")?;
- if next.mods.is_empty(){return Err("Добавь Ctrl, Alt, Shift или Win.".into())}
+ let next=if key.is_empty(){None}else{Some(key.parse::<Shortcut>().map_err(|_|"Формат сочетания: Control+Shift+F9")?)};
+ if next.is_some_and(|key|key.mods.is_empty()){return Err("Добавь Ctrl, Alt, Shift или Win.".into())}
  let state=app.state::<Bindings>();
  let mut bindings=state.lock().map_err(err)?;
  let old=bindings.get(&command).ok_or("Настройки ещё не загружены")?.clone();
  let previous=old.key.parse::<Shortcut>().ok().filter(|_|old.error.is_none());
- if previous==Some(next){return Ok(())}
- if app.global_shortcut().is_registered(next){return Err("Это сочетание уже назначено другому действию.".into())}
- register(&app,next,command.clone()).map_err(|e|format!("Сочетание недоступно. {e}"))?;
+ if previous==next&&old.key==key{return Ok(())}
+ if previous.is_some()&&previous==next{return Ok(())}
+ if let Some(key)=next{
+  if app.global_shortcut().is_registered(key)||super::regex_shortcuts::conflicts_with_scoped(key){return Err("Это сочетание уже назначено другому действию.".into())}
+  register(&app,key,command.clone()).map_err(|e|format!("Сочетание недоступно. {e}"))?;
+ }
  if let Some(prior)=previous{
   if let Err(error)=app.global_shortcut().unregister(prior){
-   let _=app.global_shortcut().unregister(next);
+   if let Some(next)=next{let _=app.global_shortcut().unregister(next);}
    return Err(err(error));
   }
  }
@@ -77,7 +100,7 @@ pub async fn set_hotkey(app:AppHandle,command:String,key:String)->Result<(),Stri
   put(&engine.db,&format!("shortcut-{command}"),&key)
  })();
  if let Err(error)=result{
-  let _=app.global_shortcut().unregister(next);
+  if let Some(next)=next{let _=app.global_shortcut().unregister(next);}
   if let Some(prior)=previous{
    if let Err(restore)=register(&app,prior,command.clone()){
     bindings.insert(command,Binding{key:old.key,error:Some(restore)});

@@ -29,6 +29,20 @@ export function itemTradeFilters(raw: string) {
 type Bound = {id: string; min?: number; max?: number};
 type Request = {base: string; name?: string; rare?: boolean; maxPrice?: number; stats?: Bound[]};
 
+export type TradePriceCurrency = 'exalted' | 'divine';
+type PriceQuery = {
+  filters?: Record<string, unknown> & {trade_filters?: {filters: Record<string, unknown>}};
+};
+
+export function withTradePrice<T extends object>(query: T & PriceQuery, currency: TradePriceCurrency, max?: number) {
+  if (max === undefined) return query;
+  if (!Number.isFinite(max) || max <= 0) throw Error('Укажи положительный предел цены.');
+  const filters = query.filters;
+  return {...query, filters: {...filters, trade_filters: {...filters?.trade_filters, filters: {
+    ...filters?.trade_filters?.filters, price: {option: currency, max},
+  }}}};
+}
+
 export function tradeQuery({base, name, rare, maxPrice, stats = []}: Request) {
   if (!base.trim()) throw Error('Укажи английское название базы в Trade.');
   if (maxPrice !== undefined && (!Number.isFinite(maxPrice) || maxPrice <= 0))
@@ -39,17 +53,13 @@ export function tradeQuery({base, name, rare, maxPrice, stats = []}: Request) {
       (min !== undefined && max !== undefined && min > max))) {
     throw Error('Проверь минимумы и максимумы свойств.');
   }
-  const filters = {
-    ...(rare ? {type_filters: {filters: {rarity: {option: 'rare'}}}} : {}),
-    ...(maxPrice === undefined ? {} : {trade_filters: {filters: {price: {option: 'divine', max: maxPrice}}}}),
-  };
-  return {
+  return withTradePrice({
     status: {option: 'securable'},
     ...(name?.trim() ? {name: name.trim()} : {}),
     type: base.trim(),
     stats: [{type: 'and', filters: stats.map(({id, min, max}) => ({id, value: {min, max}}))}],
-    ...(Object.keys(filters).length ? {filters} : {}),
-  };
+    ...(rare ? {filters: {type_filters: {filters: {rarity: {option: 'rare'}}}}} : {}),
+  }, 'divine', maxPrice);
 }
 
 export function tradeHome(league: string) {
@@ -59,7 +69,11 @@ export function tradeHome(league: string) {
 }
 
 export async function itemTradeUrl(league: string, request: Request) {
-  const json = JSON.stringify(tradeQuery(request));
+  return encodeTradeQuery(league, tradeQuery(request));
+}
+
+export async function encodeTradeQuery(league: string, query: object) {
+  const json = JSON.stringify(query);
   const stream = new Blob([json]).stream().pipeThrough(new CompressionStream('gzip'));
   const packed = new Uint8Array(await new Response(stream).arrayBuffer());
   const encoded = btoa(Array.from(packed, byte => String.fromCharCode(byte)).join(''))

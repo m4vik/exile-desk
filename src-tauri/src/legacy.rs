@@ -33,7 +33,7 @@ pub fn import(db:&mut Connection,dir:&Path)->Result<(),Box<dyn std::error::Error
  if let Some(history)=files.get(&format!("{prefix}.history")){for line in history.lines(){if let Some((_,tail))=line.split_once("   "){if let Some(times)=tail.split('/').map(ms).collect::<Option<Vec<_>>>(){attempts.push(times)}}}}
  if let Some(pb)=files.get(&prefix){if let Some(times)=pb.split(',').map(|s|s.trim().parse::<u64>().ok()).collect::<Option<Vec<_>>>(){
  if !attempts.iter().any(|a|a.iter().map(|v|v/10).eq(times.iter().map(|v|v/10))){attempts.push(times)}else if let Some(a)=attempts.iter_mut().find(|a|a.iter().map(|v|v/10).eq(times.iter().map(|v|v/10))){*a=times}}}
- for times in attempts{if times.len()==steps.len(){let elapsed=*times.last().unwrap();let run=Run{build:build.into(),steps:steps.clone(),times,elapsed,running:false,finished:true};tx.execute("INSERT INTO history(data) VALUES(?)",[serde_json::to_string(&run)?])?;}}
+ for times in attempts{if times.len()==steps.len(){let elapsed=*times.last().unwrap();let run=Run{build:build.into(),steps:steps.clone(),times,elapsed,finished:true,..Run::default()};tx.execute("INSERT INTO history(data) VALUES(?)",[serde_json::to_string(&run)?])?;}}
  }}
  for (name,body) in &files{
  if name.starts_with("guides/")||name=="practice.resume"||name=="search-presets.xml"{

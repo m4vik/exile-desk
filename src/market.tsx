@@ -1,12 +1,23 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import {investmentQuotes} from '../shared/investments';
+import {Investments} from './investments';
+import {AtlasCatalog} from './atlasCatalog';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  affordableFlipQuantity,
   convertAmount,
   divineQuote,
   flip,
   flipConversion,
-  rankLeagueStartCandidates,
+  marketPairDirection,
+  marketDay,
+  marketHour,
+  marketWatchSignal,
+  sameMarketCurrency,
+  rankMarketPairs,
   type FlipCurrency,
   type Market,
+  type MarketLiquidity,
+  type MarketTarget,
   type Pair,
   type Point,
 } from '../shared/market';
@@ -16,9 +27,15 @@ import {DEMO_LEAGUES, getDemoMarket, getDemoSparkline} from './demoMarket';
 import {GoldIcon} from './gameIcons';
 import {isTauri, read, write} from './native';
 import {TradeJournal} from './tradeJournal';
+import {FlipComparison, type FlipInputs, type FlipScenario} from './flipComparison';
+import {MarketTargetEditor, MarketTargetList} from './marketTargets';
+import {MarketQuoteImport} from './marketQuoteImport';
+import './flip.css';
 
 const fmt = (n: number, digits = 4) => n.toLocaleString('ru', {maximumFractionDigits: digits});
 const pairKey = (p: Pick<Pair, 'base' | 'quote'>) => p.base + '|' + p.quote;
+const favoritePair = (pair: string) => pair.split('|').sort().join('|');
+const snapshotDate = (hour: number) => new Date(hour * 1000).toLocaleString('ru', {dateStyle: 'short', timeStyle: 'short'});
 
 async function retryDelay(signal: AbortSignal) {
   if (signal.aborted) return;
@@ -75,7 +92,7 @@ function MiniSparkline({values, positive}: {values: number[]; positive: boolean}
 }
 
 function TrendBadge({pct}: {pct: number | null}) {
-  if (pct === null || !Number.isFinite(pct)) return <span className="trend-flat">0%</span>;
+  if (pct === null || !Number.isFinite(pct)) return <span className="trend-flat" title="Нет данных за соседний час">—</span>;
   const up = pct > 0.01;
   const down = pct < -0.01;
   return (
@@ -87,9 +104,11 @@ function TrendBadge({pct}: {pct: number | null}) {
 }
 
 const marketViews = [
-  {id: 'overview', name: 'Курсы и график', icon: 'divine'},
-  {id: 'flip', name: 'Флип-верстак', icon: 'exalted'},
-  {id: 'signals', name: 'Сканер и карта', icon: 'chaos'},
+  {id: 'overview', name: 'Курсы', icon: 'divine'},
+  {id: 'flip', name: 'Флип', icon: 'exalted'},
+  {id: 'signals', name: 'Движение цен', icon: 'chaos'},
+  {id: 'investments', name: 'Инвестиции', icon: 'divine'},
+  {id: 'gamble', name: 'Атлас / Trade', icon: 'waystone'},
   {id: 'journal', name: 'Журнал сделок', icon: 'artificers'},
 ] as const;
 
@@ -100,76 +119,79 @@ const flipModes: readonly {id: string; label: string; currency: readonly [FlipCu
   {id: 'de', label: 'Divine → Exalted', currency: ['Divine Orb', 'Exalted Orb']},
 ];
 
-const emptyTrade = ['', '', '10', '0', '5', '', '5000'];
+const emptyTrade = ['', '', '10', '0', '5', '', ''];
+const marketRefreshMs = 60_000;
 
-function Chart({points, baseName, quoteName}: {points: Point[]; baseName: string; quoteName: string}) {
+function Chart({day, baseName, quoteName}: {day: ReturnType<typeof marketDay>; baseName: string; quoteName: string}) {
   const [hovered, setHovered] = useState<number | null>(null);
-  if (!points.length) return <p>За выбранный период обменов нет.</p>;
+  const points = day.groups.flat();
+  if (!points.length) return <p>В последних 24 снимках лиги нет записей по этой паре.</p>;
 
   const lo = Math.min(...points.map(p => p.rate));
   const hi = Math.max(...points.map(p => p.rate));
-  const avg = points.reduce((sum, pt) => sum + pt.rate, 0) / points.length;
-  const end = points.at(-1)!.hour;
-  const start = end - 23 * 3600;
-  const x = (h: number) => 14 + ((h - start) / 82800) * 512;
+  const start = day.slots[0].hour;
+  const x = (h: number) => 14 + ((h - start) / (23 * marketHour)) * 512;
   const y = (v: number) => 112 - ((v - lo) / (hi - lo || 1)) * 90;
   const maxVol = Math.max(...points.map(p => p.baseVolume), 1);
 
-  const linePoints = points.map(pt => `${x(pt.hour).toFixed(1)},${y(pt.rate).toFixed(1)}`).join(' ');
-  const areaPath =
-    points.length > 1
-      ? `M ${x(points[0].hour).toFixed(1)},118 L ${points
-          .map(pt => `${x(pt.hour).toFixed(1)},${y(pt.rate).toFixed(1)}`)
-          .join(' L ')} L ${x(points.at(-1)!.hour).toFixed(1)},118 Z`
-      : '';
-
-  const activePoint = hovered !== null ? points[hovered] : points.at(-1)!;
+  const selectedIndex = hovered !== null && day.slots[hovered] ? hovered : 23;
+  const selected = day.slots[selectedIndex];
+  const activePoint = selected.point;
+  const coords = (point: Point) => `${x(point.hour).toFixed(1)},${y(point.rate).toFixed(1)}`;
 
   return (
     <div className="market-chart-box">
       <div className="chart-readout">
         <span>
-          {new Date(activePoint.hour * 1000).toLocaleTimeString('ru', {hour: '2-digit', minute: '2-digit'})}
+          {snapshotDate(selected.hour)}
           {' · '}
-          <strong className="mono">{fmt(activePoint.rate)}</strong> {quoteName} за 1 {baseName}
+          {activePoint ? <><strong className="mono">{fmt(activePoint.rate)}</strong> {quoteName} за 1 {baseName}</> : 'Нет записи о паре'}
         </span>
         <span className="mono muted">
-          Объём часа: {fmt(activePoint.baseVolume, 0)} {currencyShortName(baseName)}
+          {activePoint ? `Объём часа: ${fmt(activePoint.baseVolume, 0)} ${currencyShortName(baseName)}` : `${points.length}/24 ч с данными`}
         </span>
       </div>
 
       <svg
         viewBox="0 0 540 160"
-        role="img"
+        role="slider"
+        tabIndex={0}
+        aria-valuemin={1}
+        aria-valuemax={24}
+        aria-valuenow={selectedIndex+1}
+        aria-valuetext={snapshotDate(selected.hour) + (activePoint ? `, ${fmt(activePoint.rate)} ${quoteName}` : ', нет записи о паре')}
         aria-label="Почасовой курс и проторгованный объём"
         onMouseLeave={() => setHovered(null)}
+        onKeyDown={event => {
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? 23 : event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+            ? Math.max(0,selectedIndex-1) : event.key === 'ArrowRight' || event.key === 'ArrowUp' ? Math.min(23,selectedIndex+1) : null;
+          if (next !== null) {event.preventDefault(); setHovered(next);}
+        }}
       >
-        <defs>
-          <linearGradient id="exileChartGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#b6e7ae" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="#b6e7ae" stopOpacity="0" />
-          </linearGradient>
-        </defs>
         {[22, 67, 112].map(v => (
           <line key={v} x1="0" x2="540" y1={v} y2={v} stroke="#28312d" strokeDasharray="3 4" />
         ))}
-        <line x1="14" x2="526" y1={y(avg)} y2={y(avg)} stroke="#4b6352" strokeDasharray="5 4" strokeWidth="1" />
-        {areaPath && <path d={areaPath} fill="url(#exileChartGrad)" />}
-        {points.length > 1 && (
+        {day.average !== null && <line x1="14" x2="526" y1={y(day.average)} y2={y(day.average)} stroke="#4b6352" strokeDasharray="5 4" strokeWidth="1" />}
+        {day.groups.filter(group => group.length > 1).map(group => (
           <polyline
+            key={group[0].hour}
             fill="none"
             stroke="#b6e7ae"
             strokeWidth="2.2"
             strokeLinejoin="round"
             strokeLinecap="round"
-            points={linePoints}
+            points={group.map(coords).join(' ')}
           />
-        )}
-        {points.map((pt, i) => {
-          const cx = x(pt.hour);
+        ))}
+        {day.slots.map(({hour,point:pt}, i) => {
+          const cx = x(hour);
+          const isHot = i === selectedIndex;
+          if (!pt) return <g key={hour} onMouseEnter={() => setHovered(i)}>
+            <rect x={cx - 10} y="10" width="20" height="145" fill="transparent"/>
+            <line x1={cx-3} y1="153" x2={cx+3} y2="153" stroke={isHot ? '#eee8d8' : '#687269'} strokeWidth="2"/>
+          </g>;
           const cy = y(pt.rate);
           const volH = Math.max(2, (pt.baseVolume / maxVol) * 28);
-          const isHot = hovered === i || (hovered === null && i === points.length - 1);
           return (
             <g key={pt.hour} onMouseEnter={() => setHovered(i)} style={{cursor: 'crosshair'}}>
               <rect x={cx - 10} y="10" width="20" height="145" fill="transparent" />
@@ -195,9 +217,10 @@ function Chart({points, baseName, quoteName}: {points: Point[]; baseName: string
       </svg>
 
       <div className="chart-axis-meta">
-        <span>Мин 24ч: <strong className="mono">{fmt(lo)}</strong></span>
-        <span>Средн.: <strong className="mono">{fmt(avg)}</strong></span>
-        <span>Макс 24ч: <strong className="mono">{fmt(hi)}</strong></span>
+        <span>Мин: <strong className="mono">{fmt(lo)}</strong></span>
+        {day.average !== null && <span>Средняя по объёму: <strong className="mono">{fmt(day.average)}</strong></span>}
+        <span>Макс: <strong className="mono">{fmt(hi)}</strong></span>
+        <span>{points.length}/24 ч с данными</span>
       </div>
     </div>
   );
@@ -206,30 +229,82 @@ function Chart({points, baseName, quoteName}: {points: Point[]; baseName: string
 export function MarketPage({host, token}: {host: string; token: string}) {
   const [leagues, setLeagues] = useState<string[]>([]);
   const [league, setLeague] = useState('');
+  const selectedLeague = useRef('');
   const [pair, setPair] = useState('');
   const [filter, setFilter] = useState('');
-  const [shelfTab, setShelfTab] = useState<'all' | 'fav' | 'exalted' | 'divine'>('all');
+  const [visiblePairs, setVisiblePairs] = useState(60);
+  const [loadingPair, setLoadingPair] = useState(false);
+  const [shelfTab, setShelfTab] = useState<'all' | 'fav' | 'exalted' | 'divine' | 'targets'>('all');
+  const [signalsCurrency, setSignalsCurrency] = useState<FlipCurrency>('Exalted Orb');
+  const [signalsPeriod, setSignalsPeriod] = useState<'hour'|'day'>('day');
+  const [watchFilter, setWatchFilter] = useState<'all' | 'drops' | 'rallies'>('all');
+  const [signalsFilter, setSignalsFilter] = useState('');
+  const [minimumTradeHours, setMinimumTradeHours] = useState(0);
+  const [liquidityReport, setLiquidityReport] = useState<{key:string; report?:MarketLiquidity; failed?:boolean}>();
   const [amount, setAmount] = useState('10');
   const [data, setData] = useState<Market>();
+  const [snapshotOrigin, setSnapshotOrigin] = useState<{host: string; source: 'ggg' | 'cache' | 'demo'}>();
+  const [checkedAt, setCheckedAt] = useState(0);
   const [msg, setMsg] = useState('');
   const [retry, setRetry] = useState(0);
+  const [quoteRefresh, setQuoteRefresh] = useState(0);
+  const lastRefresh = useRef(0);
   const [rev, setRev] = useState(false);
   const [fav, setFav] = useState<string[]>([]);
+  const [targets, setTargets] = useState<MarketTarget[]>();
+  const savingTarget = useRef(false);
   const [demoMode, setDemoMode] = useState(false);
   const [values, setValues] = useState(emptyTrade);
-  const [activeSpread, setActiveSpread] = useState<number | null>(5);
+  const [activeSpread, setActiveSpread] = useState<number | null>(null);
+  const [scenarioPrices, setScenarioPrices] = useState({buy: false, sell: false});
+  const [scenarioOrigin, setScenarioOrigin] = useState('');
+  const [budget, setBudget] = useState('');
+  const [savingTrade, setSavingTrade] = useState(false);
+  const purchaseTimeInput = useRef<HTMLInputElement>(null);
   const [flipMode, setFlipMode] = useState('pair');
-  const [exaltedRate, setExaltedRate] = useState('');
+  const [exaltedRate, setExaltedRate] = useState<string | null>(null);
   const [rateReference, setRateReference] = useState<{source: 'ggg' | 'demo'; hour: number}>();
   const [records, setRecords] = useState<string[]>([]);
   const [journalToast, setJournalToast] = useState('');
+  const [journalError, setJournalError] = useState('');
   const [view, setView] = useState<(typeof marketViews)[number]['id']>('overview');
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
-    setExaltedRate('');
+    setExaltedRate(null);
     setRateReference(undefined);
   }, [league, host, demoMode]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([read<MarketTarget[]>('market-targets', []), read<string[]>('watch', []), read<string[]>('trades', [])])
+      .then(([entries, favorites, history]) => {
+        if (active) {setTargets(entries); setFav(favorites); setRecords(history);}
+      }).catch(() => {if (active) setMsg('Не удалось открыть локальные настройки рынка.');});
+    return () => {active = false;};
+  }, []);
+
+  useEffect(() => {
+    if (demoMode) return;
+    const refresh = () => {
+      const now = Date.now();
+      if (document.visibilityState !== 'visible' || now - lastRefresh.current < marketRefreshMs) return;
+      lastRefresh.current = now;
+      if (selectedLeague.current) setQuoteRefresh(version => version + 1);
+      else setRetry(version => version + 1);
+    };
+    const timer = window.setInterval(refresh, 5000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [demoMode]);
+
+  function setActiveLeague(next: string) {
+    selectedLeague.current = next;
+    setLeague(next);
+  }
 
   const request = async <T,>(path: string, signal: AbortSignal): Promise<T> => {
     const res = await fetch(host + path, {headers: token ? {Authorization: 'Bearer ' + token} : {}, signal});
@@ -242,30 +317,23 @@ export function MarketPage({host, token}: {host: string; token: string}) {
     const {signal} = controller;
     (async () => {
       if (demoMode) {
-        if (!signal.aborted) {
-          setLeagues(DEMO_LEAGUES);
-          setLeague(prev => (DEMO_LEAGUES.includes(prev) ? prev : DEMO_LEAGUES[0]));
-          setRecords(await read('trades', []));
-          setFav(await read('watch', []));
-          setMsg('Демо-сводка · локальный рыночный сервер 127.0.0.1:4178 не запущен');
-        }
+        setLeagues(DEMO_LEAGUES);
+        setActiveLeague(DEMO_LEAGUES[0]);
+        setMsg('Демо · пример курсов и расчёта');
         return;
       }
+      lastRefresh.current = Date.now();
       const ls = await read<string[]>('leagues:' + host, []);
       let live = ls;
       const local = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host);
-      // In browser preview mode, probe quickly once and seamlessly fall back to demo snapshot instead of blocking 9s
       const attempts = isTauri() && local && !ls.length ? 6 : 1;
       const timeoutMs = isTauri() ? 5000 : 1200;
-      let reachable = false;
-
       for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
           const current = await request<string[]>('/v1/leagues', AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]));
           if (signal.aborted) return;
           if (current.length) {
             live = current;
-            reachable = true;
             await write('leagues:' + host, live);
             setMsg('');
             break;
@@ -273,10 +341,6 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           setMsg('Рынок загружает историю GGG…');
         } catch (e) {
           if (signal.aborted) return;
-          if (!isTauri() && !ls.length) {
-            setDemoMode(true);
-            return;
-          }
           const status =
             attempt < attempts
               ? 'Проверяю подключение к локальному рынку…'
@@ -287,17 +351,18 @@ export function MarketPage({host, token}: {host: string; token: string}) {
         if (signal.aborted) return;
       }
 
-      if (!reachable && !live.length && !isTauri()) {
-        setDemoMode(true);
-        return;
-      }
-
       const previous = await read('league', '');
       if (!signal.aborted) {
+        const current = selectedLeague.current;
+        if (current) {
+          setLeagues(live.includes(current) ? live : [current, ...live]);
+          return;
+        }
         setLeagues(live);
-        setLeague(live.includes(previous) ? previous : live[0] ?? '');
-        setRecords(await read('trades', []));
-        setFav(await read('watch', []));
+        const defaultLeague = live.find(name => name !== 'Standard' && !/^(?:HC|Hardcore)(?:\s|$)|\(PL\d+\)$/i.test(name));
+        const nextLeague = live.includes(previous) ? previous : defaultLeague ?? live[0] ?? '';
+        setActiveLeague(nextLeague);
+        if (nextLeague && nextLeague !== previous) void write('league', nextLeague).catch(() => {});
       }
     })().catch(e => !signal.aborted && setMsg(String(e)));
     return () => controller.abort();
@@ -307,7 +372,8 @@ export function MarketPage({host, token}: {host: string; token: string}) {
     if (!league) return;
     const controller = new AbortController();
     const {signal} = controller;
-    const key = 'market:' + host + ':' + league + ':' + pair + ':' + rev;
+    const key = 'market:last:' + host + ':' + league;
+    setLoadingPair(true);
     (async () => {
       const pieces = pair.split('|');
       const baseQ = pieces.length === 2 ? pieces[rev ? 1 : 0] : undefined;
@@ -317,8 +383,9 @@ export function MarketPage({host, token}: {host: string; token: string}) {
         const result = getDemoMarket(league, baseQ, quoteQ);
         if (signal.aborted) return;
         setData(result);
+        setSnapshotOrigin({host, source: 'demo'});
         if (!pair && result.pairs.length) {
-          setPair(pairKey(result.pairs[0]));
+          setPair(current => current || pairKey(result.pairs[0]));
         }
         return;
       }
@@ -329,20 +396,30 @@ export function MarketPage({host, token}: {host: string; token: string}) {
         query.set('quote', quoteQ);
       }
       let result: Market;
+      let source: 'ggg' | 'cache' = 'ggg';
       try {
-        result = await request<Market>('/v1/market?' + query, signal);
+        lastRefresh.current = Date.now();
+        result = await request<Market>('/v1/market?' + query, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
         if (signal.aborted) return;
-        await write(key, result);
+        setCheckedAt(Date.now());
+        void write(key, result).catch(() => {});
         setMsg('');
       } catch (e) {
         if (signal.aborted) return;
         const cache = await read<Market | null>(key, null);
+        if (signal.aborted) return;
         setMsg(String(e) + (cache ? ' · сохранённый снимок' : ' · нет соединения'));
-        if (!cache) return;
+        if (!cache) {
+          setData(undefined);
+          setSnapshotOrigin(undefined);
+          return;
+        }
         result = cache;
+        source = 'cache';
       }
       if (signal.aborted) return;
       setData(result);
+      setSnapshotOrigin({host, source});
       if (!pair && result.pairs.length) {
         const saved = await read('pair:' + league, '');
         if (signal.aborted) return;
@@ -350,11 +427,13 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           result.pairs.find(p => pairKey(p) === saved) ??
           result.pairs.find(p => [p.base, p.quote].every(v => ['Divine Orb', 'Exalted Orb'].includes(name(v)))) ??
           result.pairs[0];
-        setPair(pairKey(initial));
+        setPair(current => current || pairKey(initial));
       }
-    })().catch(e => !signal.aborted && setMsg(String(e)));
+    })().catch(e => !signal.aborted && setMsg(String(e))).finally(() => {
+      if (!signal.aborted) setLoadingPair(false);
+    });
     return () => controller.abort();
-  }, [league, pair, host, token, rev, retry, demoMode]);
+  }, [league, pair, host, token, rev, retry, quoteRefresh, demoMode]);
 
   const selected = pair.split('|');
   const baseId = selected[rev ? 1 : 0] ?? '';
@@ -362,54 +441,97 @@ export function MarketPage({host, token}: {host: string; token: string}) {
   const base = name(baseId);
   const quote = name(quoteId);
 
-  const sample = data?.points.at(-1);
-  const p =
-    data?.league === league && sample?.base === baseId && sample?.quote === quoteId
-      ? sample
-      : undefined;
+  const currentSnapshot = Boolean(data && data.league === league && snapshotOrigin?.host === host && (snapshotOrigin.source === 'demo') === demoMode);
+  const snapshotHour = currentSnapshot ? data?.latest : undefined;
+  const oldSnapshot = !!snapshotHour && Date.now() / 1000 - snapshotHour >= 3 * 3600;
+  const snapshotLabel = demoMode ? 'Демо · вымышленные цены' : snapshotOrigin?.source === 'cache' ? 'Сохранённая копия' : oldSnapshot ? 'Архив GGG' : 'Обмены GGG';
+  const liquidityQuote = signalsCurrency === 'Exalted Orb' ? 'exalted' : 'divine';
+  const liquidityKey = `${host}|${league}|${liquidityQuote}|${snapshotHour}`;
+  const liquidity = liquidityReport?.key === liquidityKey ? liquidityReport : undefined;
+  useEffect(() => {
+    if (view !== 'signals' || signalsPeriod !== 'day' || !league || !snapshotHour || demoMode) return;
+    const controller = new AbortController();
+    const {signal} = controller;
+    setLiquidityReport({key:liquidityKey});
+    const params = new URLSearchParams({league,quote:liquidityQuote,end:String(snapshotHour)});
+    void request<MarketLiquidity>('/v1/market/liquidity?' + params, AbortSignal.any([signal,AbortSignal.timeout(8000)]))
+      .then(report => {if (!signal.aborted) setLiquidityReport({key:liquidityKey,report});})
+      .catch(() => {if (!signal.aborted) setLiquidityReport({key:liquidityKey,failed:true});});
+    return () => controller.abort();
+  }, [view,signalsPeriod,league,host,token,demoMode,snapshotHour,liquidityKey,liquidityQuote,retry]);
+  const sample = currentSnapshot ? data?.points.at(-1) : undefined;
+  const hasHistory = sample?.base === baseId && sample?.quote === quoteId;
+  const history = hasHistory ? data?.points ?? [] : [];
+  const ticker = currentSnapshot ? data?.pairs.find(item => pairKey(item) === pair) : undefined;
+  const directedTicker = ticker && rev ? {
+    ...ticker, base: ticker.quote, quote: ticker.base, rate: 1 / ticker.rate,
+    previousRate: ticker.previousRate ? 1 / ticker.previousRate : null,
+    baseVolume: ticker.quoteVolume, quoteVolume: ticker.baseVolume,
+  } : ticker;
+  const p = directedTicker ?? (hasHistory ? sample : undefined);
 
-  const referenceQuote = data?.league === league ? divineQuote(data.pairs) : null;
+  const referenceQuote = currentSnapshot && data ? divineQuote(data.pairs) : null;
   const mode = flipModes.find(item => item.id === flipMode);
   const buyCurrency = mode?.currency[0] ?? quote;
   const sellCurrency = mode?.currency[1] ?? quote;
   const crossCurrency = buyCurrency !== sellCurrency;
 
+  function updateFlipValue(index: number, next: string) {
+    if (index < 2) {
+      setActiveSpread(null);
+      setScenarioPrices(prev => ({...prev, [index === 0 ? 'buy' : 'sell']: false}));
+    }
+    if (index !== 4 && index !== 5) {
+      setJournalToast('');
+      setJournalError('');
+    }
+    setValues(prev => prev.map((value, position) => position === index ? next : value));
+  }
+
   // Auto-populate Exalted/Divine rate when user selects cross-currency mode and rate is blank
   useEffect(() => {
-    if (crossCurrency && !exaltedRate && referenceQuote) {
+    if (crossCurrency && exaltedRate === null && referenceQuote) {
       setExaltedRate(String(referenceQuote.rate));
       setRateReference({source: demoMode ? 'demo' : 'ggg', hour: referenceQuote.hour});
     }
   }, [crossCurrency, exaltedRate, referenceQuote, demoMode]);
 
-  // Auto-apply live market rate with spread preset when opening Flip tab with empty buy/sell
-  function applySpreadPreset(spreadPct: number, targetRate?: number) {
-    const rate = targetRate ?? p?.rate;
-    setActiveSpread(spreadPct);
+  // Spread presets estimate two hypothetical prices around the executed rate.
+  function applySpreadPreset(spreadPct: number) {
+    const rate = p?.rate;
     if (!rate || !Number.isFinite(rate) || rate <= 0) return;
     const factor = spreadPct / 100;
-    const buyVal = Number((rate * (1 - factor)).toFixed(rate >= 10 ? 2 : 4));
-    const sellVal = Number((rate * (1 + factor)).toFixed(rate >= 10 ? 2 : 4));
-    setValues(prev => [String(buyVal), String(sellVal), prev[2] || '10', prev[3] || '0', prev[4] || '5', prev[5], prev[6] || '5000']);
+    const buyVal = Number((rate * (1 - factor)).toPrecision(8));
+    const sellVal = Number((rate * (1 + factor)).toPrecision(8));
+    if (!Number.isFinite(buyVal) || !Number.isFinite(sellVal) || buyVal <= 0 || sellVal <= 0) return;
+    setActiveSpread(spreadPct);
+    setScenarioOrigin('Сценарий от архивного курса');
+    setScenarioPrices({buy: true, sell: true});
+    setJournalToast('');
+    setJournalError('');
+    setValues(prev => [String(buyVal), String(sellVal), prev[2] || '10', prev[3] || '0', prev[4] || '5', prev[5], prev[6]]);
   }
 
-  useEffect(() => {
-    if (view === 'flip' && p?.rate && !values[0] && !values[1] && flipMode === 'pair') {
-      applySpreadPreset(activeSpread ?? 5, p.rate);
-    }
-  }, [view, p?.rate, flipMode]);
-
-  const exaltedPerDivine = Number(exaltedRate.trim().replace(',', '.'));
+  const exaltedPerDivine = Number(exaltedRate?.trim().replace(',', '.'));
   const salePerBuy = mode ? flipConversion(...mode.currency, exaltedPerDivine) : 1;
   const [buy, sell, qty, cost, drop, depth, gold] = values.map(Number);
   const calc =
-    base && salePerBuy !== null
+    pair && salePerBuy !== null
       ? flip(buy, sell, qty, cost, drop, values[5] === '' ? null : depth, salePerBuy)
       : null;
   const perGold = calc && gold > 0 ? (calc.net / gold) * 10_000 : NaN;
   const profitPerGold = Number.isFinite(perGold) ? perGold : null;
-  const totalCapital = Number.isFinite(buy * qty + cost) ? buy * qty + cost : 0;
-  const roiPct = calc && totalCapital > 0 && salePerBuy !== null ? (calc.net / (totalCapital * salePerBuy)) * 100 : null;
+  const roiPct = calc ? calc.roi * 100 : null;
+  const affordable = budget.trim() ? affordableFlipQuantity(buy, cost, Number(budget)) : null;
+  const overBudget = affordable !== null && qty > affordable;
+  const simulated = scenarioPrices.buy || scenarioPrices.sell;
+  const comparisonKey = 'flip-comparison:' + (demoMode ? 'demo:' : '') + league;
+  const comparisonScenario: FlipScenario | null = calc && Number.isSafeInteger(gold) && gold >= 0 ? {
+    inputs: {pair, reverse: rev, mode: flipMode, values, budget, conversion: exaltedRate,
+      ...(simulated && scenarioOrigin ? {origin: scenarioOrigin} : {})},
+    item: baseId, buyCurrency, sellCurrency, capital: calc.capital, profit: calc.net, roi: calc.roi,
+    filled: calc.filled, cashAfterSale: calc.cashAfterSale, profitPerGold, quantity: qty, overBudget,
+  } : null;
 
   const exchange: TradeExchange | undefined =
     crossCurrency && salePerBuy !== null
@@ -418,110 +540,191 @@ export function MarketPage({host, token}: {host: string; token: string}) {
   const draft: TradePlan | null =
     calc &&
     league &&
-    Number.isSafeInteger(qty) &&
-    Number.isFinite(buy * qty + cost) &&
-    Number.isFinite(gold) &&
+    !demoMode &&
+    !simulated &&
+    !overBudget &&
+    (!budget.trim() || affordable !== null) &&
+    Number.isSafeInteger(gold) &&
     gold >= 0
-      ? {league, base, quote: sellCurrency, quantity: qty, buy, sell, cost, gold, exchange}
+      ? {league, base, quote: sellCurrency, quantity: qty, buy, sell, cost, gold, goldKnown: values[6].trim() !== '', exchange}
       : null;
 
   const equivalent = p ? convertAmount(amount, p.rate) : null;
-  const favId = league + '|' + pair;
+  const favoritePrefix = league + '|';
+  const favoriteKeys = useMemo(() => new Set(fav.filter(key => key.startsWith(favoritePrefix))
+    .map(key => favoritePair(key.slice(favoritePrefix.length)))), [fav, favoritePrefix]);
+  const favoriteSelected = favoriteKeys.has(favoritePair(pair));
+  const leagueTargets = demoMode ? [] : targets?.filter(target => target.league === league) ?? [];
+  const activeTarget = leagueTargets.find(target => sameMarketCurrency(target.base, baseId) && sameMarketCurrency(target.quote, quoteId));
+  const activeMarket = currentSnapshot ? data : undefined;
+  const targetMarket = snapshotOrigin?.source === 'ggg' ? activeMarket : undefined;
 
   function save<T>(key: string, v: T) {
     void write(key, v).catch(e => setMsg(String(e)));
   }
 
-  const pairChangePct = useMemo(() => {
-    if (!p?.previousRate || p.previousRate <= 0) return null;
-    return 100 * (p.rate / p.previousRate - 1);
-  }, [p]);
-
-  const periodVolume = useMemo(
-    () => (p && data?.points ? data.points.reduce((a, pt) => a + pt.baseVolume, 0) : 0),
-    [p, data?.points],
-  );
+  const previousRate = directedTicker?.previousRate;
+  const pairChangePct = directedTicker && previousRate && previousRate > 0 ? 100 * (directedTicker.rate / previousRate - 1) : null;
+  const day = marketDay(history, snapshotHour ?? 0);
+  const covered = day.groups.reduce((total, group) => total + group.length, 0);
 
   const shown = useMemo(() => {
-    return (data?.pairs ?? [])
+    const queryWords = filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (currentSnapshot ? data?.pairs ?? [] : [])
       .filter(item => {
-        if (shelfTab === 'fav' && !fav.includes(league + '|' + pairKey(item))) return false;
-        if (shelfTab === 'exalted' && name(item.quote) !== 'Exalted Orb') return false;
-        if (shelfTab === 'divine' && name(item.quote) !== 'Divine Orb') return false;
-        if (filter.trim()) {
-          return [name(item.base), name(item.quote)].join(' ').toLowerCase().includes(filter.toLowerCase());
-        }
-        return true;
+        if (shelfTab === 'fav' && !favoriteKeys.has(favoritePair(pairKey(item)))) return false;
+        if (shelfTab === 'exalted' && ![item.base, item.quote].some(id => name(id) === 'Exalted Orb')) return false;
+        if (shelfTab === 'divine' && ![item.base, item.quote].some(id => name(id) === 'Divine Orb')) return false;
+        const label = `${name(item.base)} ${name(item.quote)}`.toLowerCase();
+        return queryWords.every(word => label.includes(word));
       })
       .sort((a, b) => {
         const priority = (entry: Pair) =>
-          Number(pairKey(entry) === pair) * 2 + Number(fav.includes(league + '|' + pairKey(entry)));
+          Number(pairKey(entry) === pair) * 2 + Number(favoriteKeys.has(favoritePair(pairKey(entry))));
         return priority(b) - priority(a);
       });
-  }, [data?.pairs, shelfTab, fav, league, filter, pair]);
+  }, [currentSnapshot, data?.pairs, shelfTab, favoriteKeys, filter, pair]);
+  const missingFavorites = shelfTab === 'fav' ? [...favoriteKeys].flatMap(key => {
+    const [base, quote] = key.split('|');
+    if (!base || !quote || activeMarket?.pairs.some(item => favoritePair(pairKey(item)) === key)) return [];
+    const label = `${name(base)} ${name(quote)}`.toLowerCase();
+    return filter.trim().toLowerCase().split(/\s+/).every(word => label.includes(word)) ? [{base, quote}] : [];
+  }) : [];
 
   const movers = useMemo(
     () =>
-      (data?.league === league ? data.pairs : [])
+      (currentSnapshot ? data?.pairs ?? [] : [])
         .filter(item => item.previousRate && item.previousRate > 0)
         .map(item => ({pair: item, change: 100 * (item.rate / item.previousRate! - 1)}))
         .sort((a, b) => Math.abs(b.change) - Math.abs(a.change))
         .slice(0, 12),
-    [data, league],
+    [currentSnapshot, data],
   );
 
-  const candidates = useMemo(
-    () => rankLeagueStartCandidates(data?.league === league ? data.pairs : [], 8),
-    [data, league],
-  );
+  const dailySignals = !demoMode && signalsPeriod === 'day';
+  const dailyReport = dailySignals ? liquidity?.report : undefined;
+  const signalsAvailable = !!dailyReport && dailyReport.snapshotHours >= 20 && dailyReport.rows.some(row => row.priorHours);
+  const effectiveWatch = signalsAvailable ? watchFilter : 'all';
+  const candidates = useMemo(() => {
+    if (!currentSnapshot || !data) return [];
+    const words = signalsFilter.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const matches = data.pairs.filter(item => {
+      const label = `${name(item.base)} ${name(item.quote)}`.toLowerCase();
+      return words.every(word => label.includes(word));
+    });
+    return rankMarketPairs(matches, signalsCurrency, Number.POSITIVE_INFINITY,
+      dailyReport ? {rows:dailyReport.rows,minHours:minimumTradeHours} : undefined)
+      .map(candidate => ({...candidate, signal: marketWatchSignal(candidate, dailyReport?.snapshotHours ?? 0)}))
+      .filter(({signal}) => effectiveWatch === 'all' || (signal && (effectiveWatch === 'drops' ? signal.changePct < 0 : signal.changePct > 0)))
+      .slice(0, 8);
+  }, [currentSnapshot,data,signalsCurrency,dailyReport,effectiveWatch,minimumTradeHours,signalsFilter]);
 
-  function selectPair(nextPair: Pair, prefillFlip = false) {
+  function resetFlip() {
+    setActiveSpread(null);
+    setScenarioPrices({buy: false, sell: false});
+    setScenarioOrigin('');
+    setBudget('');
+    if (purchaseTimeInput.current) purchaseTimeInput.current.value = '';
+    setValues(emptyTrade);
+    setJournalError('');
+    setJournalToast('');
+  }
+
+  function resetSelectedPair() {
+    setPair('');
+    setRev(false);
+    setFlipMode('pair');
+    resetFlip();
+  }
+
+  function chooseLeague(next: string) {
+    if (next === league) return;
+    setActiveLeague(next);
+    resetSelectedPair();
+    if (!demoMode) save('league', next);
+  }
+
+  function selectPair(nextPair: Pick<Pair, 'base' | 'quote'>) {
     setPair(pairKey(nextPair));
     setRev(false);
     setFlipMode('pair');
-    if (prefillFlip) {
-      const spread = (activeSpread ?? 5) / 100;
-      const bVal = Number((nextPair.rate * (1 - spread)).toFixed(nextPair.rate >= 10 ? 2 : 4));
-      const sVal = Number((nextPair.rate * (1 + spread)).toFixed(nextPair.rate >= 10 ? 2 : 4));
-      setValues([String(bVal), String(sVal), '10', '0', '5', '', '5000']);
-    } else {
-      setValues(emptyTrade);
-    }
+    resetFlip();
     save('pair:' + league, pairKey(nextPair));
+  }
+
+  function openTarget(target: MarketTarget) {
+    const direction = marketPairDirection(activeMarket?.pairs ?? [], target.base, target.quote);
+    selectPair(direction);
+    setRev(direction.reverse);
+  }
+
+  function openFlipScenario(item: string, currency: string, buy: number | undefined, sell: number | undefined,
+    origin: string, quantity?: number, budgetLimit?: number) {
+    const direction = marketPairDirection(activeMarket?.pairs ?? [], item, currency);
+    selectPair(direction);
+    setRev(direction.reverse);
+    setValues([buy?.toString() ?? '', sell?.toString() ?? '', quantity?.toString() ?? emptyTrade[2], ...emptyTrade.slice(3)]);
+    setBudget(budgetLimit?.toString() ?? '');
+    setScenarioPrices({buy: buy !== undefined, sell: sell !== undefined});
+    setScenarioOrigin(origin);
+    setView('flip');
+  }
+
+  async function saveTarget(buy?: number, sell?: number) {
+    if (!targets || !league || demoMode || !baseId || !quoteId) return;
+    if (savingTarget.current) throw Error('Предыдущее сохранение ещё выполняется.');
+    const next = targets.filter(target => target !== activeTarget);
+    if (buy !== undefined || sell !== undefined) next.push({league, base: baseId, quote: quoteId, buy, sell});
+    savingTarget.current = true;
+    try {await write('market-targets', next); setTargets(next);}
+    finally {savingTarget.current = false;}
   }
 
   function reversePair() {
     setRev(r => !r);
-    setValues(emptyTrade);
+    resetFlip();
   }
 
   function openPair(nextPair: Pair, targetView: 'overview' | 'flip' = 'overview') {
-    selectPair(nextPair, targetView === 'flip');
+    selectPair(nextPair);
     setView(targetView);
   }
 
-  async function recordDealToJournal() {
-    if (!draft || !calc) return;
-    const existing = await read<TradePosition[]>('trade-positions', []);
-    const nextPositions: TradePosition[] = [{...draft, id: crypto.randomUUID(), at: Date.now(), sales: []}, ...existing];
-    await write('trade-positions', nextPositions);
+  function loadFlip(input: FlipInputs) {
+    resetFlip();
+    setPair(input.pair);
+    setRev(input.reverse);
+    setFlipMode(input.mode);
+    setValues(input.values);
+    setBudget(input.budget);
+    setExaltedRate(input.conversion);
+    setRateReference(undefined);
+    setScenarioPrices({buy: true, sell: true});
+    setScenarioOrigin(input.origin ?? 'Сохранённый сценарий');
+  }
 
-    const summaryLine = [
-      new Date().toLocaleString('ru'),
-      league,
-      base,
-      `${qty} × ${buy} ${buyCurrency} → ${sell} ${sellCurrency}`,
-      exchange && `курс ${exchange.exaltedPerDivine} Ex/Div`,
-      `прибыль ${fmt(calc.net, 2)} ${sellCurrency}`,
-      `золото ${fmt(gold, 0)}`,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    const nextRecs = [summaryLine, ...records];
-    setRecords(nextRecs);
-    await write('trades', nextRecs);
-    setJournalToast('Сделка записана в журнал позиций');
-    window.setTimeout(() => setJournalToast(''), 3500);
+  async function recordDealToJournal() {
+    if (!draft || savingTrade) return;
+    const now = Date.now();
+    const purchaseTime = purchaseTimeInput.current?.value;
+    const at = purchaseTime ? new Date(purchaseTime).getTime() : now;
+    if (!Number.isFinite(at) || at <= 0 || at > now) {
+      setJournalError('Укажи время покупки в прошлом или оставь поле пустым.');
+      return;
+    }
+    setSavingTrade(true);
+    setJournalError('');
+    setJournalToast('');
+    try {
+      const existing = await read<TradePosition[]>('trade-positions', []);
+      const position = {...draft, id: crypto.randomUUID(), at, sales: []};
+      await write('trade-positions', [position, ...existing]);
+      setJournalToast('Покупка записана в журнал позиций');
+    } catch (error) {
+      setJournalError('Запись покупки не сохранилась. ' + String(error));
+    } finally {
+      setSavingTrade(false);
+    }
   }
 
   const pairDragType = 'application/x-exiledesk-pair';
@@ -548,12 +751,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           <select
             aria-label="Лига"
             value={league}
-            onChange={e => {
-              setLeague(e.target.value);
-              setPair('');
-              setValues(emptyTrade);
-              save('league', e.target.value);
-            }}
+            onChange={e => chooseLeague(e.target.value)}
           >
             {leagues.map(l => (
               <option key={l}>{l}</option>
@@ -562,6 +760,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           <button
             type="button"
             onClick={() => {
+              if (demoMode) {resetSelectedPair(); setActiveLeague(''); setLeagues([]);}
               setDemoMode(false);
               setRetry(r => r + 1);
             }}
@@ -572,8 +771,10 @@ export function MarketPage({host, token}: {host: string; token: string}) {
             <button
               type="button"
               onClick={() => {
+                resetSelectedPair();
+                setActiveLeague('');
+                setLeagues([]);
                 setDemoMode(true);
-                setPair('');
               }}
             >
               Демо-сводка
@@ -586,6 +787,16 @@ export function MarketPage({host, token}: {host: string; token: string}) {
         <p role="status" className="market-status-note">
           {msg}
         </p>
+      )}
+      {(demoMode || !!snapshotHour) && (
+        <div className={`market-snapshot ${demoMode || oldSnapshot || snapshotOrigin?.source === 'cache' ? 'market-snapshot-caution' : ''}`} role="status">
+          <strong>{snapshotLabel}</strong>
+          {!demoMode && !!snapshotHour && <time dateTime={new Date(snapshotHour * 1000).toISOString()}>{snapshotDate(snapshotHour)}</time>}
+          {!demoMode && <small>Завершённые сделки Currency Exchange</small>}
+          {!demoMode && snapshotOrigin?.source === 'ggg' && checkedAt > 0 && <small>
+            Проверено <time dateTime={new Date(checkedAt).toISOString()}>{new Date(checkedAt).toLocaleTimeString('ru', {hour:'2-digit', minute:'2-digit'})}</time>
+          </small>}
+        </div>
       )}
 
       {/* VIEW 1: OVERVIEW (Visual Pair Shelf + Interactive Chart + Quick Converter) */}
@@ -603,30 +814,32 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   ['all', 'Все'],
                   ['exalted', 'За Exalted'],
                   ['divine', 'За Divine'],
-                  ['fav', `★ (${fav.length})`],
+                  ['fav', `★ (${favoriteKeys.size})`],
+                  ['targets', `Цели (${leagueTargets.length})`],
                 ] as const
               ).map(([id, label]) => (
                 <button
                   key={id}
                   type="button"
                   className={`seg ${shelfTab === id ? 'on' : ''}`}
-                  onClick={() => setShelfTab(id)}
+                  aria-pressed={shelfTab === id}
+                  onClick={() => {setShelfTab(id); setVisiblePairs(60);}}
                 >
                   {label}
                 </button>
               ))}
             </div>
 
-            <input
+            {shelfTab === 'targets' ? <MarketTargetList targets={leagueTargets} market={targetMarket} onOpen={openTarget}/> : <><input
               aria-label="Найти валютную пару"
               placeholder="Быстрый фильтр валюты…"
               value={filter}
-              onChange={e => setFilter(e.target.value)}
+              onChange={e => {setFilter(e.target.value); setVisiblePairs(60);}}
             />
 
             <div className="pair-cards-list">
-              {!shown.length && <p className="muted">Пары не найдены</p>}
-              {shown.map(item => {
+              {!shown.length && !missingFavorites.length && <p className="muted">Пары не найдены</p>}
+              {shown.slice(0, visiblePairs).map(item => {
                 const key = pairKey(item);
                 const selectedRow = key === pair;
                 const change =
@@ -634,7 +847,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                     ? 100 * (item.rate / item.previousRate - 1)
                     : null;
                 const spark = demoMode ? getDemoSparkline(item.base, item.quote) : null;
-                const isFav = fav.includes(league + '|' + key);
+                const isFav = favoriteKeys.has(favoritePair(key));
 
                 return (
                   <button
@@ -650,7 +863,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                     className={`pair-card ${selectedRow ? 'on' : ''}`}
                     onClick={() => selectPair(item)}
                   >
-                    <PairIcons base={item.base} quote={item.quote} size={30} />
+                    <PairIcons base={item.base} quote={item.quote} size={38} />
                     <span className="pair-card-info">
                       <strong>
                         {currencyShortName(item.base)} / {currencyShortName(item.quote)}
@@ -667,7 +880,14 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   </button>
                 );
               })}
-            </div>
+              {missingFavorites.map(item => <button key={pairKey(item)} type="button" className="pair-card"
+                aria-pressed={favoritePair(pair) === pairKey(item)} onClick={() => selectPair(item)}>
+                <PairIcons base={item.base} quote={item.quote} size={38}/>
+                <span className="pair-card-info"><strong>{currencyShortName(item.base)} / {currencyShortName(item.quote)} ★</strong>
+                  <small>Нет обменов в последнем снимке</small></span>
+              </button>)}
+              {shown.length > visiblePairs && <button className="more-pairs" onClick={() => setVisiblePairs(visiblePairs + 60)}>Показать ещё · {shown.length - visiblePairs}</button>}
+            </div></>}
           </section>
 
           <section className="market-detail-panel">
@@ -677,7 +897,6 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   <>
                     <PairIcons base={baseId} quote={quoteId} size={38} />
                     <div>
-                      <small>{demoMode ? 'Демо-сводка · 24 часа' : 'GGG Currency Exchange · 24 часа'}</small>
                       <h2>
                         {base} <span className="muted">→</span> {quote}
                       </h2>
@@ -696,52 +915,59 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   type="button"
                   disabled={!pair}
                   onClick={() => {
-                    const v = fav.includes(favId) ? fav.filter(x => x !== favId) : [...fav, favId];
+                    const targetKey = favoritePair(pair);
+                    const v = favoriteSelected ? fav.filter(key => !key.startsWith(favoritePrefix) || favoritePair(key.slice(favoritePrefix.length)) !== targetKey)
+                      : [...fav, favoritePrefix + targetKey];
                     setFav(v);
                     save('watch', v);
                   }}
                 >
-                  {fav.includes(favId) ? '★ В избранном' : '☆ В избранное'}
+                  {favoriteSelected ? '★ В избранном' : '☆ В избранное'}
                 </button>
                 <button
                   type="button"
                   disabled={!pair}
                   className="primary"
-                  onClick={() => {
-                    if (p?.rate) applySpreadPreset(activeSpread ?? 5, p.rate);
-                    setView('flip');
-                  }}
+                  onClick={() => setView('flip')}
                 >
                   В флип-верстак →
                 </button>
+                {activeTarget && <button type="button" onClick={() =>
+                  openFlipScenario(activeTarget.base, activeTarget.quote, activeTarget.buy, activeTarget.sell, 'Ценовые цели')}>
+                  Цели во флип →
+                </button>}
               </div>
             </div>
+
+            {!!pair && !!league && !demoMode && targets &&
+              <MarketTargetEditor key={`${league}|${baseId}|${quoteId}`} base={baseId} quote={quoteId} target={activeTarget} save={saveTarget}/>}
 
             {/* 4 KPI Strip */}
             <div className="kpi-strip-4">
               <div className="kpi-tile">
-                <small>Текущий курс</small>
+                <small>{directedTicker ? 'Курс из последнего снимка' : 'Последний известный курс'}</small>
                 <strong className="mono accent-val">{p ? fmt(p.rate) : '—'}</strong>
                 <small>{quote ? `${currencyShortName(quote)} / 1 ${currencyShortName(base)}` : ''}</small>
               </div>
               <div className="kpi-tile">
                 <small>Сдвиг за час</small>
                 <strong><TrendBadge pct={pairChangePct} /></strong>
-                <small>{p?.previousRate ? `было ${fmt(p.previousRate)}` : '—'}</small>
+                <small>{previousRate ? `было ${fmt(previousRate)}` : 'Нет сравнения'}</small>
               </div>
               <div className="kpi-tile">
                 <small>Оборот 24ч</small>
-                <strong className="mono">{p ? fmt(periodVolume, 0) : '—'}</strong>
-                <small>{base ? currencyShortName(base) : ''}</small>
+                <strong className="mono">{covered ? fmt(day.baseVolume, 0) : '—'}</strong>
+                <small>{covered ? `${currencyShortName(base)} · ${covered}/24 ч данных` : ''}</small>
               </div>
               <div className="kpi-tile">
-                <small>Ликвидность часа</small>
+                <small>Обменяно за час</small>
                 <strong className="mono">{p ? fmt(p.baseVolume, 0) : '—'}</strong>
-                <small>{p ? new Date(p.hour * 1000).toLocaleTimeString('ru', {hour: '2-digit', minute: '2-digit'}) : '—'}</small>
+                <small>{p ? snapshotDate(p.hour) : '—'}</small>
               </div>
             </div>
 
-            <Chart points={p ? data?.points ?? [] : []} baseName={base} quoteName={quote} />
+            {loadingPair && !history.length ? <p role="status">Загружаю график обменов…</p> :
+              <Chart key={`${baseId}|${quoteId}`} day={day} baseName={base} quoteName={quote}/>}
 
             {/* Visual Quick Converter (clickable amount chips, minimal typing) */}
             <div className="converter-card">
@@ -798,7 +1024,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                 e.preventDefault();
                 setDragging(false);
                 const target = data?.pairs.find(item => pairKey(item) === e.dataTransfer.getData(pairDragType));
-                if (target) selectPair(target, true);
+                if (target) selectPair(target);
               }}
             >
               {pair ? (
@@ -809,8 +1035,11 @@ export function MarketPage({host, token}: {host: string; token: string}) {
               {p && <small className="mono">{fmt(p.rate)}</small>}
             </div>
 
+            <input aria-label="Найти пару для флипа" placeholder="Найти предмет или валюту" value={filter}
+              onChange={event => {setFilter(event.target.value); setVisiblePairs(60);}}/>
             <div className="pair-cards-list compact">
-              {(data?.pairs ?? []).map(item => {
+              {!shown.length && <p className="muted">Пары не найдены</p>}
+              {shown.slice(0, visiblePairs).map(item => {
                 const key = pairKey(item);
                 const activeCard = key === pair;
                 return (
@@ -825,7 +1054,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                     }}
                     onDragEnd={() => setDragging(false)}
                     className={`pair-card compact ${activeCard ? 'on' : ''}`}
-                    onClick={() => selectPair(item, true)}
+                    onClick={() => selectPair(item)}
                   >
                     <PairIcons base={item.base} quote={item.quote} size={26} />
                     <span className="pair-card-info">
@@ -835,6 +1064,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   </button>
                 );
               })}
+              {shown.length > visiblePairs && <button className="more-pairs" onClick={() => setVisiblePairs(visiblePairs + 60)}>Показать ещё · {shown.length - visiblePairs}</button>}
             </div>
           </section>
 
@@ -843,7 +1073,8 @@ export function MarketPage({host, token}: {host: string; token: string}) {
             <div className="sectionhead">
               <div>
                 <h2>Флип-верстак</h2>
-                <small>Кликай пресеты спреда и объёма — ручной ввод только для точной корректировки</small>
+                <small>Введи цены заявок за 1 предмет. Пресеты от курса показывают сценарий.</small>
+                {simulated && scenarioOrigin && <div className="flip-scenario-source">{scenarioOrigin}</div>}
               </div>
               <button type="button" disabled={!pair} onClick={reversePair}>
                 ⇄ Направление
@@ -856,7 +1087,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                 <div className="deal-node">
                   <CurrencyIcon id={buyCurrency} size={32} />
                   <div>
-                    <small>Закупка (Bid)</small>
+                    <small>Покупка за 1</small>
                     <strong className="mono">{buy > 0 ? fmt(buy) : '—'} {currencyShortName(buyCurrency)}</strong>
                   </div>
                 </div>
@@ -867,7 +1098,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                 <div className="deal-node">
                   <CurrencyIcon id={sellCurrency} size={32} />
                   <div>
-                    <small>Продажа (Ask)</small>
+                    <small>Продажа за 1</small>
                     <strong className="mono">{sell > 0 ? fmt(sell) : '—'} {currencyShortName(sellCurrency)}</strong>
                   </div>
                 </div>
@@ -877,13 +1108,13 @@ export function MarketPage({host, token}: {host: string; token: string}) {
             {/* Quick Visual Presets: Spread, Quantity, Gold, Stress */}
             <div className="flip-preset-panel">
               <div className="flip-preset-row">
-                <span className="flip-preset-label">Спред от рынка</span>
+                <span className="flip-preset-label">Сценарий от курса</span>
                 <div className="segmented" style={{margin: 0}}>
                   {[3, 5, 8, 12].map(sp => (
                     <button
                       key={sp}
                       type="button"
-                      disabled={!p?.rate}
+                      disabled={!p?.rate || flipMode !== 'pair'}
                       className={`seg ${activeSpread === sp ? 'on' : ''}`}
                       onClick={() => applySpreadPreset(sp)}
                     >
@@ -901,7 +1132,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                       key={q}
                       type="button"
                       className={`seg ${values[2] === q ? 'on' : ''}`}
-                      onClick={() => setValues(prev => prev.map((v, idx) => (idx === 2 ? q : v)))}
+                    onClick={() => updateFlipValue(2, q)}
                     >
                       ×{q}
                     </button>
@@ -925,7 +1156,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                       key={rawG}
                       type="button"
                       className={`seg ${values[6] === rawG ? 'on' : ''}`}
-                      onClick={() => setValues(prev => prev.map((v, idx) => (idx === 6 ? rawG : v)))}
+                      onClick={() => updateFlipValue(6, rawG)}
                     >
                       {lbl}
                     </button>
@@ -941,7 +1172,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                       key={dr}
                       type="button"
                       className={`seg ${values[4] === dr ? 'on' : ''}`}
-                      onClick={() => setValues(prev => prev.map((v, idx) => (idx === 4 ? dr : v)))}
+                    onClick={() => updateFlipValue(4, dr)}
                     >
                       −{dr}%
                     </button>
@@ -959,7 +1190,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                 onClick={() => {
                   if (flipMode !== 'pair') {
                     setFlipMode('pair');
-                    setValues(emptyTrade);
+                    resetFlip();
                   }
                 }}
               >
@@ -975,7 +1206,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   onClick={() => {
                     if (flipMode !== item.id) {
                       setFlipMode(item.id);
-                      setValues(emptyTrade);
+                      resetFlip();
                     }
                   }}
                 >
@@ -990,12 +1221,16 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   Курс: Exalted за 1 Divine
                   <input
                     inputMode="decimal"
-                    value={exaltedRate}
+                    value={exaltedRate ?? ''}
                     onChange={event => {
                       setExaltedRate(event.target.value);
                       setRateReference(undefined);
+                      setJournalToast('');
                     }}
                   />
+                  {rateReference && (
+                    <small>{rateReference.source === 'demo' ? 'Демо' : 'GGG'} · {new Date(rateReference.hour * 1000).toLocaleString('ru')}</small>
+                  )}
                 </label>
                 {referenceQuote && (
                   <button
@@ -1003,6 +1238,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                     onClick={() => {
                       setExaltedRate(String(referenceQuote.rate));
                       setRateReference({source: demoMode ? 'demo' : 'ggg', hour: referenceQuote.hour});
+                      setJournalToast('');
                     }}
                   >
                     Взять курс ({fmt(referenceQuote.rate, 1)})
@@ -1023,21 +1259,33 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   {field.label}
                   <input
                     type="number"
-                    step="any"
+                    step={field.idx === 2 || field.idx === 6 ? 1 : 'any'}
                     min="0"
                     value={values[field.idx]}
-                    onChange={e => {
-                      setActiveSpread(null);
-                      setValues(values.map((v, j) => (j === field.idx ? e.target.value : v)));
-                    }}
+                    onChange={e => updateFlipValue(field.idx, e.target.value)}
                   />
                 </label>
               ))}
             </div>
 
+            {pair && <MarketQuoteImport key={JSON.stringify([league,pair,rev,flipMode])} quantity={qty}
+              buyCurrency={currencyShortName(buyCurrency)} sellCurrency={currencyShortName(sellCurrency)}
+              onApply={(purchase,sale,demand) => {
+                setActiveSpread(null);
+                setScenarioPrices({buy:false,sell:false});
+                setScenarioOrigin('');
+                setJournalToast('');
+                setJournalError('');
+                setValues(previous => previous.map((value,index) => index === 0 ? String(purchase) :
+                  index === 1 ? String(sale) : index === 5 ? String(demand) : value));
+              }}/>}
             <details className="flip-advanced-details">
-              <summary>Дополнительные параметры (доп. расходы, глубина стакана)</summary>
+              <summary>Бюджет, расходы и спрос</summary>
               <div className="fields">
+                <label>
+                  Лимит закупки ({currencyShortName(buyCurrency)})
+                  <input type="number" step="any" min="0" placeholder="Без лимита" value={budget} onChange={e => setBudget(e.target.value)}/>
+                </label>
                 <label>
                   Доп. расходы ({currencyShortName(buyCurrency)})
                   <input
@@ -1045,29 +1293,41 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                     step="any"
                     min="0"
                     value={values[3]}
-                    onChange={e => setValues(values.map((v, j) => (j === 3 ? e.target.value : v)))}
+                    onChange={e => updateFlipValue(3, e.target.value)}
                   />
                 </label>
                 <label>
-                  Спрос по цене продажи
+                  Спрос по цене продажи (шт.)
                   <input
                     type="number"
-                    step="any"
+                    step="1"
                     min="0"
                     placeholder="Неизвестно"
                     value={values[5]}
-                    onChange={e => setValues(values.map((v, j) => (j === 5 ? e.target.value : v)))}
+                    onChange={e => updateFlipValue(5, e.target.value)}
                   />
                 </label>
               </div>
+              {affordable !== null && <div className="actions flip-budget-action">
+                <small className={overBudget ? 'delta-neg' : ''}>В пределах бюджета · {fmt(affordable, 0)} шт.</small>
+                <button type="button" disabled={affordable === 0 || affordable === qty} onClick={() => updateFlipValue(2, String(affordable))}>
+                  Установить количество
+                </button>
+              </div>}
             </details>
 
             {/* Visual Profit & Risk Dashboard */}
+            {pair && buy > 0 && sell > 0 && !calc &&
+              <small role="status">Для расчёта проверь цены, курс, целое количество и неотрицательные расходы и спрос.</small>}
             {calc && (
               <div className="flip-result-dashboard">
                 <div className="market-results">
+                  <div>
+                    <small>Вложение с расходами</small>
+                    <strong className="mono">{fmt(calc.capital)} {currencyShortName(buyCurrency)}</strong>
+                  </div>
                   <div className={calc.net >= 0 ? 'res-good' : 'res-bad'}>
-                    <small>Чистая прибыль</small>
+                    <small>Чистая прибыль за всю партию</small>
                     <strong className="mono">
                       {calc.net >= 0 ? '+' : ''}
                       {fmt(calc.net, 2)} {currencyShortName(sellCurrency)}
@@ -1090,7 +1350,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                     <small>{calc.stress >= 0 ? 'Остаётся в плюсе' : 'Уйдёт в минус'}</small>
                   </div>
                   <div>
-                    <small>За 10 000 золота</small>
+                    <small>За 10 000 золота на закупку</small>
                     <strong className="mono">
                       {profitPerGold !== null ? `${fmt(profitPerGold, 2)} ${currencyShortName(sellCurrency)}` : '—'}
                     </strong>
@@ -1098,10 +1358,27 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   </div>
                 </div>
 
+                <div className="flip-fill-summary" aria-label="Сценарий выхода">
+                  {calc.filled === null || calc.cashAfterSale === null ? (
+                    <small>Спрос не указан. Прибыль рассчитана при продаже всех {fmt(qty, 0)} шт.</small>
+                  ) : (
+                    <>
+                      <span>Продажа <strong>{fmt(calc.filled, 0)} / {fmt(qty, 0)} шт.</strong></span>
+                      <span>Остаток <strong>{fmt(calc.remaining ?? 0, 0)} шт.</strong></span>
+                      {calc.profitOnFilled !== null && <span>Прибыль проданной части <strong className={calc.profitOnFilled < 0 ? 'delta-neg' : 'delta-pos'}>
+                        {calc.profitOnFilled > 0 ? '+' : ''}{fmt(calc.profitOnFilled)} {currencyShortName(sellCurrency)}
+                      </strong></span>}
+                      <span>Баланс после закупки и этой продажи <strong className={calc.cashAfterSale < 0 ? 'delta-neg' : 'delta-pos'}>
+                        {calc.cashAfterSale >= 0 ? '+' : ''}{fmt(calc.cashAfterSale)} {currencyShortName(sellCurrency)}
+                      </strong></span>
+                    </>
+                  )}
+                </div>
+
                 {/* Visual Margin Gauge */}
                 <div className="margin-gauge-bar">
                   <div className="margin-gauge-labels">
-                    <span>Закупка: {fmt(calc.breakEven, 2)}</span>
+                    <span>Безубыток: {fmt(calc.breakEven, 2)}</span>
                     <span>Маржа: {fmt(calc.margin * 100, 1)}%</span>
                     <span>Цель: {fmt(sell, 2)}</span>
                   </div>
@@ -1114,21 +1391,29 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                 </div>
 
                 <div className="actions">
+                  {!demoMode && <label className="flip-purchase-time">Время покупки <small>По умолчанию сейчас</small>
+                    <input type="datetime-local" step={1} ref={purchaseTimeInput} onInput={() => setJournalError('')}/>
+                  </label>}
                   <button
                     type="button"
                     className="primary"
-                    disabled={!draft}
+                    disabled={!draft || savingTrade || !!journalToast}
                     onClick={() => void recordDealToJournal()}
                   >
-                    Записать сделку в журнал
+                    {savingTrade ? 'Сохраняю…' : 'Записать покупку'}
                   </button>
                   <button type="button" onClick={() => setView('journal')}>
                     Открыть журнал позиций
                   </button>
                   {journalToast && <small role="status" className="delta-pos">{journalToast}</small>}
+                  {journalError && <small role="alert" className="delta-neg">{journalError}</small>}
                 </div>
+                {demoMode ? <small className="muted">Демо-расчёты доступны в сценариях сравнения.</small> : simulated &&
+                  <small className="muted">Цены из сценария. Для записи покупки укажи обе цены вручную.</small>}
+                {overBudget && <small className="delta-neg">Закупка превышает заданный лимит.</small>}
               </div>
             )}
+            {league && <FlipComparison key={comparisonKey} storageKey={comparisonKey} current={comparisonScenario} quote={referenceQuote} onLoad={loadFlip}/>}
           </section>
         </div>
       )}
@@ -1139,10 +1424,43 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           <section className="market-signals">
             <div className="sectionhead">
               <div>
-                <h2>Кандидаты для флипа · ликвидность и движение</h2>
-                <small>Отбор по обороту и часовому сдвигу курса · 1 клик переносит пару прямо в флип-верстак</small>
+                <h2>Монитор рынка</h2>
+                <small>Курс и оборот завершённых обменов GGG</small>
+              </div>
+              <div className="segmented" aria-label="Валюта оборота">
+                {(['Exalted Orb', 'Divine Orb'] as const).map(currency => (
+                  <button type="button" className="seg" aria-pressed={signalsCurrency === currency}
+                    key={currency} onClick={() => setSignalsCurrency(currency)}>{currencyShortName(currency)}</button>
+                ))}
               </div>
             </div>
+
+            <div className="market-signal-controls">
+              <div className="segmented" aria-label="Период оборота">
+                <button type="button" className="seg" disabled={demoMode} aria-pressed={dailySignals} onClick={() => setSignalsPeriod('day')}>За 24 ч</button>
+                <button type="button" className="seg" aria-pressed={!dailySignals} onClick={() => setSignalsPeriod('hour')}>За час</button>
+              </div>
+              {dailyReport && <label>Часов с обменами<select value={minimumTradeHours} onChange={event => setMinimumTradeHours(Number(event.target.value))}>
+                <option value="0">Любое количество</option><option value="12">12 и больше</option><option value="20">20 и больше</option>
+              </select></label>}
+              {dailyReport && <small>Архив: {dailyReport.snapshotHours} из 24 часов</small>}
+              {demoMode && <small>Демо содержит только почасовые примеры</small>}
+              {dailySignals && snapshotHour && !dailyReport && <small role="status">{liquidity?.failed
+                ? 'Суточный архив недоступен. Ниже оборот за последний час.'
+                : 'Загружаю суточный архив. Ниже оборот за последний час.'}</small>}
+              {dailySignals && liquidity?.failed && <button type="button" onClick={() => setRetry(value => value + 1)}>Повторить загрузку</button>}
+            </div>
+            {signalsAvailable &&
+              <div className="market-watch-filters">
+                <div className="segmented" aria-label="Тип сигнала">
+                  <button type="button" className="seg" aria-pressed={watchFilter === 'all'} onClick={() => setWatchFilter('all')}>По обороту</button>
+                  <button type="button" className="seg" aria-pressed={watchFilter === 'drops'} onClick={() => setWatchFilter('drops')}>Падения с оборотом</button>
+                  <button type="button" className="seg" aria-pressed={watchFilter === 'rallies'} onClick={() => setWatchFilter('rallies')}>Рост с оборотом</button>
+                </div>
+                {watchFilter !== 'all' && <small>Сдвиг от 10% к среднему предыдущих часов и оборот от 1,5× обычного активного часа</small>}
+              </div>}
+            <input className="market-signal-search" aria-label="Найти пару по обороту" placeholder="Например, Chaos Orb"
+              value={signalsFilter} onChange={event => setSignalsFilter(event.target.value)}/>
 
             {candidates.length > 0 ? (
               <div className="opportunity-grid">
@@ -1152,28 +1470,42 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                       <PairIcons base={c.pair.base} quote={c.pair.quote} size={32} />
                       <div>
                         <strong>{currencyShortName(c.pair.base)} / {currencyShortName(c.pair.quote)}</strong>
-                        <small className="mono">{fmt(c.pair.rate)} {currencyShortName(c.pair.quote)}</small>
+                        <small className="mono">{fmt(c.quotePerItem)} {currencyShortName(signalsCurrency)} за 1 {currencyShortName(name(c.pair.base) === signalsCurrency ? c.pair.quote : c.pair.base)}</small>
                       </div>
                       <TrendBadge pct={c.hourlyChangePct} />
                     </div>
 
                     <div className="opp-meter">
                       <div className="opp-meter-meta">
-                        <span>Ликвидность</span>
-                        <span className="mono">{fmt(c.pair.baseVolume, 0)} / ч</span>
+                        <span>{c.day ? 'Оборот за 24 ч' : 'Оборот за час'}</span>
+                        <span className="mono">{fmt(c.day?.turnover ?? c.turnover, 0)} {currencyShortName(signalsCurrency)}</span>
                       </div>
                       <div className="exile-progress-track">
                         <div className="exile-progress-fill" style={{width: `${Math.round(c.volumeScore * 100)}%`}} />
                       </div>
                     </div>
-
-                    <small className="muted">{c.reason}</small>
+                    {c.day && <small>{c.day.activeHours} из {liquidity?.report?.snapshotHours} ч с обменами пары · последний час {fmt(c.turnover,0)} {currencyShortName(signalsCurrency)}</small>}
+                    {c.signal && <div className="market-watch-detail">
+                      <strong>{c.signal.changePct < 0 ? 'Падение' : 'Рост'} {fmt(Math.abs(c.signal.changePct), 1)}% · оборот {fmt(c.signal.turnoverMultiple, 1)}×</strong>
+                      <small>Средний курс до последнего часа {fmt(c.signal.reference)} {currencyShortName(signalsCurrency)}</small>
+                    </div>}
 
                     <div className="actions" style={{margin: '8px 0 0'}}>
-                      <button type="button" className="primary" onClick={() => openPair(c.pair, 'flip')}>
+                      <button type="button" className="primary" onClick={() => {
+                        openPair(c.pair, 'flip');
+                        setRev(name(c.pair.base) === signalsCurrency);
+                      }}>
                         Флип →
                       </button>
-                      <button type="button" onClick={() => openPair(c.pair, 'overview')}>
+                      {c.signal && c.signal.changePct < 0 && <button type="button" onClick={() =>
+                        openFlipScenario(c.item, investmentQuotes[liquidityQuote],
+                          Number(c.quotePerItem.toPrecision(8)), Number(c.signal!.reference.toPrecision(8)),
+                          'Сценарий возврата к среднему курсу GGG. Проверь обе цены в игре.')
+                      }>Если цена восстановится</button>}
+                      <button type="button" onClick={() => {
+                        openPair(c.pair, 'overview');
+                        setRev(name(c.pair.base) === signalsCurrency);
+                      }}>
                         График
                       </button>
                     </div>
@@ -1181,7 +1513,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                 ))}
               </div>
             ) : (
-              <p>Нет загруженных данных пар. Нажми «Демо-сводка» или запусти локальный рыночный сервер.</p>
+              <p>{!snapshotHour ? 'Нет загруженных данных пар.' : 'Нет пар по выбранным условиям.'}</p>
             )}
           </section>
 
@@ -1218,9 +1550,14 @@ export function MarketPage({host, token}: {host: string; token: string}) {
       )}
 
       {/* VIEW 4: TRADE JOURNAL */}
+      {view === 'investments' && <Investments host={host} token={token} league={league} demo={demoMode}
+        availableLeagues={leagues} onLeague={chooseLeague}
+        onFlip={(id, quote, buy, sell, period, quantity, budget) =>
+          openFlipScenario(id, investmentQuotes[quote], buy, sell, period, quantity, budget)}/>}
+      {view === 'gamble' && <AtlasCatalog leagueOverride={demoMode ? undefined : league}/>}
       {view === 'journal' && (
         <>
-          <TradeJournal league={league} draft={draft} />
+          <TradeJournal league={league} />
           {records.length > 0 && (
             <section>
               <h2>История расчётов</h2>

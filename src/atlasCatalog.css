@@ -1,0 +1,96 @@
+.atlas-search-output {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.atlas-search-output input[readonly] {
+  font-family: var(--font-mono, monospace);
+}
+
+.atlas-base-scope {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.atlas-base-scope input {
+  width: auto;
+  margin: 0;
+}
+
+.atlas-trade-budget {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.45rem 0.7rem;
+}
+
+.atlas-trade-budget > label { display: grid; width: 10rem; gap: 0.3rem; }
+.atlas-trade-budget .actions, .atlas-trade-budget .segmented { margin: 0; }
+
+.atlas-condition-list {
+  display: grid;
+  gap: 6px;
+}
+
+.atlas-condition-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.atlas-condition-group small {
+  min-width: 106px;
+}
+
+.atlas-condition-group button {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.atlas-mod-key,
+.catalog-mods.atlas-mod-list > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, 42px);
+  align-items: center;
+  gap: 7px;
+  padding: 6px;
+}
+
+.atlas-mod-key small {
+  text-align: center;
+}
+
+.catalog-mods.atlas-mod-list {
+  margin-top: 0;
+  scrollbar-gutter: stable;
+}
+
+.atlas-mod-key {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
+.atlas-mod-list button {
+  min-width: 0;
+  padding-inline: 3px;
+}
+
+.atlas-mod-list button[data-mode="exclude"][aria-pressed="true"],
+.atlas-condition-group button[data-mode="exclude"],
+.atlas-limit-over {
+  color: #ffa78f;
+}
+
+.atlas-mod-list button[data-mode="any"][aria-pressed="true"],
+.atlas-condition-group button[data-mode="any"] {
+  color: #e5c080;
+}

@@ -1,7 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {gunzipSync} from 'node:zlib';
-import {itemTradeFilters, itemTradeUrl, tradeQuery} from '../shared/tradeQuery.ts';
+import {encodeTradeQuery, itemTradeFilters, itemTradeUrl, tradeQuery, withTradePrice} from '../shared/tradeQuery.ts';
+
+test('Лимит Trade сохраняет тир, условия ИЛИ и существующие фильтры', async () => {
+  const query = {
+    status: {option: 'securable'},
+    type: 'Waystone (Tier 16)',
+    stats: [{type: 'count', value: {min: 1}, filters: [{id: 'explicit.example'}]}],
+    filters: {
+      map_filters: {filters: {map_tier: {min: 16, max: 16}}},
+      trade_filters: {filters: {indexed: {option: '1day'}}},
+    },
+  };
+  const filtered = withTradePrice(query, 'exalted', 25.5);
+  const url = await encodeTradeQuery('Forbidden Rites', filtered);
+  const payload = JSON.parse(gunzipSync(Buffer.from(url.split('/').at(-1)!, 'base64url')).toString());
+  assert.deepEqual(payload, {...query, filters: {...query.filters,
+    trade_filters: {filters: {indexed: {option: '1day'}, price: {option: 'exalted', max: 25.5}}}}});
+  assert.deepEqual(withTradePrice(query, 'divine'), query);
+  assert.throws(() => withTradePrice(query, 'divine', 0), /предел цены/i);
+});
 
 test('a trade deeplink contains the base, selected explicit stat and Divine limit', async () => {
   const item = itemTradeFilters('Item Class: Belts\nRarity: Rare\nNew Belt\nWide Belt\n--------\n+92 to maximum Life\n+38% to Fire Resistance (implicit)\n+35% to Lightning Resistance');

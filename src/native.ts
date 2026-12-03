@@ -2,9 +2,11 @@ import {invoke} from '@tauri-apps/api/core';
 import {emit as tauriEmit, listen as tauriListen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {parseClientLogLine, resolveZoneAdvance, shouldAutoStart} from '../shared/campaignTracker';
+import {enterLocation, type LocationTiming} from '../shared/campaignLocationTimes';
+import {regexLibraryKey} from '../shared/regexLibrary';
 
 export type Step = {name: string; zone: string; hint: string};
-export type Run = {build: string; steps: Step[]; times: number[]; elapsed: number; running: boolean; finished: boolean};
+export type Run = LocationTiming & {build: string; steps: Step[]; times: number[]; elapsed: number; running: boolean; finished: boolean};
 export type Snapshot = {run: Run; zone: string; log: string; logError: string | null; edit: boolean; hudVisible?: boolean};
 
 export function isTauri(): boolean {
@@ -20,6 +22,11 @@ const DEFAULT_HOTKEYS: Record<string, {key: string; error: string | null}> = {
   toggle: {key: 'Control+Shift+F10', error: null},
   edit: {key: 'Control+Shift+F8', error: null},
   price: {key: 'Control+Shift+E', error: null},
+  'regex-menu': {key: 'Control+Shift+R', error: null},
+  'regex-quick': {key: 'Control+Shift+Y', error: null},
+  'regex-category-1': {key: '', error: null},
+  'regex-category-2': {key: '', error: null},
+  'regex-category-3': {key: '', error: null},
 };
 
 type WebEngine = {
@@ -108,6 +115,7 @@ function webSplitTo(targetIdx: number): void {
   }
   next.times = times;
   if (next.times.length >= next.steps.length) {
+    enterLocation(next, '', next.elapsed);
     next.finished = true;
     next.running = false;
     pushWebHistory(next);
@@ -127,10 +135,12 @@ function webHandleZoneEvent(zone: string): void {
   webEngine.zone = clean;
 
   if (webEngine.run.running) {
+    enterLocation(webEngine.run, clean, Math.round(webElapsed()));
     const target = resolveZoneAdvance(webEngine.run.steps, webEngine.run.times.length, clean);
     if (target !== null) {
       webSplitTo(target);
     }
+    else saveWebRun();
   } else if (webEngine.run.steps.length === 0 || webEngine.run.finished) {
     // Exile UI-style auto-start when entering the opening zone of the saved campaign route
     const savedRaw = loadRaw('route');
@@ -147,6 +157,7 @@ function webHandleZoneEvent(zone: string): void {
             finished: false,
           };
           webEngine.since = performance.now();
+          enterLocation(webEngine.run, clean, 0);
           const target = resolveZoneAdvance(saved.steps, 0, clean);
           if (target !== null) webSplitTo(target);
           saveWebRun();
@@ -194,7 +205,13 @@ export async function attachBrowserClientLogFile(): Promise<string> {
   const lastZone = lines.map(parseClientLogLine).find((z): z is string => !!z);
   webEngine.log = handle.name + ' (живой мониторинг)';
   webEngine.logError = null;
-  if (lastZone) webEngine.zone = lastZone;
+  if (lastZone) {
+    webEngine.zone = lastZone;
+    if (webEngine.run.running) {
+      enterLocation(webEngine.run, lastZone, Math.round(webElapsed()));
+      saveWebRun();
+    }
+  }
   saveRaw('log', webEngine.log);
   emitLocal('changed');
 
@@ -225,8 +242,9 @@ async function webInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Pr
     case 'data_set':
       saveRaw(String(args.key), String(args.value));
       return undefined as T;
-    case 'compare_set_craft_library': {
-      const key = 'craft-project-library-v1';
+    case 'compare_set_craft_library':
+    case 'compare_set_regex_library': {
+      const key = cmd === 'compare_set_regex_library' ? regexLibraryKey : 'craft-project-library-v1';
       const save = () => {
         if (loadRaw(key) !== args.expected) return false;
         saveRaw(key, String(args.value));
@@ -264,13 +282,17 @@ async function webInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Pr
           finished: false,
         };
         webEngine.since = performance.now();
+        enterLocation(webEngine.run, webEngine.zone, 0);
       } else if (kind === 'split') {
         webSplit();
       } else if (kind === 'pause' && webEngine.run.running) {
         webEngine.run.elapsed = Math.round(webElapsed());
+        enterLocation(webEngine.run, '', webEngine.run.elapsed);
         webEngine.run.running = false;
         webEngine.since = null;
       } else if (kind === 'resume' && !webEngine.run.running && !webEngine.run.finished && webEngine.run.steps.length > 0) {
+        enterLocation(webEngine.run, '', webEngine.run.elapsed);
+        enterLocation(webEngine.run, webEngine.zone, webEngine.run.elapsed);
         webEngine.run.running = true;
         webEngine.since = performance.now();
       } else if (kind === 'undo' && !webEngine.run.finished) {
@@ -324,7 +346,7 @@ async function webInvoke<T>(cmd: string, args: Record<string, unknown> = {}): Pr
       const current = await webInvoke<Record<string, {key: string; error: string | null}>>('hotkey_settings');
       if (!(command in DEFAULT_HOTKEYS)) throw Error('Неизвестная команда');
       const nextKey = key || DEFAULT_HOTKEYS[command].key;
-      const conflict = Object.entries(current).find(([id, b]) => id !== command && b.key.toLowerCase() === nextKey.toLowerCase());
+      const conflict = nextKey && Object.entries(current).find(([id, b]) => id !== command && b.key.toLowerCase() === nextKey.toLowerCase());
       if (conflict) throw Error('Это сочетание уже занято другой командой.');
       const next = {...current, [command]: {key: nextKey, error: null}};
       saveRaw('__hotkeys__', JSON.stringify(next));

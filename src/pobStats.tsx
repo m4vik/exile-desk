@@ -1,3 +1,5 @@
+import {itemTradeFilters, itemTradeUrl} from '../shared/tradeQuery';
+import {call, read} from './native';
 import React,{useState} from 'react';
 import {getPobGearSets,openPob} from './pob';
 
@@ -55,9 +57,12 @@ export function PobStats({baseXml}:{baseXml?:string}){
  const [error,setError]=useState('');
  const [result,setResult]=useState<Awaited<ReturnType<typeof readStats>>[]>();
  const [busy,setBusy]=useState(false);
+ const [problem,setProblem]=useState('');
+ const [focus,setFocus]=useState('');
+ const [tradeMessage,setTradeMessage]=useState('');
  async function compare(){
   setBusy(true);setError('');setResult(undefined);
-  try{setResult(await Promise.all([readStats(before.trim()||baseXml||''),readStats(after)]))}
+  try{setResult(await Promise.all([readStats(before.trim()||baseXml||''),...(after.trim()?[readStats(after)]:[])]))}
   catch(e){setError(e instanceof Error?e.message:String(e))}
   finally{setBusy(false)}
  }
@@ -75,23 +80,65 @@ export function PobStats({baseXml}:{baseXml?:string}){
   </tbody></table>;
  }
  const main=common.filter(key=>Object.hasOwn(labels,key)),extra=common.filter(key=>!Object.hasOwn(labels,key));
- return <section><details><summary>DPS и защита по двум экспортам PoB2</summary>
-  <p>В PoB2 замени предмет в выбранном слоте, сохрани билд и вставь новый экспорт. Для сравнения одной замены сохрани то же умение, дерево, набор и условия расчёта.</p>
+ const defenses = ['FireResist','ColdResist','LightningResist','ChaosResist'];
+ const gaps = Object.keys(labels).filter(key => a?.stats.has(key) && b?.stats.has(key) && a.stats.get(key)! < b.stats.get(key)!);
+ const priority = /урон|dps|damage|босс/i.test(focus) ? gaps.filter(key => key.includes('DPS')) :
+   /защит|смер|ваншот|resist|defen|умира/i.test(focus) ? gaps.filter(key => !key.includes('DPS')) : gaps;
+ async function findGear(raw: string) {
+  setTradeMessage('');
+  try {
+   const item = itemTradeFilters(raw);
+   if (!item?.base) throw Error('Для поиска нужна английская база в экспорте PoB2.');
+   const league = await read('league','Standard');
+   const url = await itemTradeUrl(league, {base:item.base, name:item.name, rare:item.rare,
+     stats:item.stats.filter(stat => stat.value > 0).map(stat => ({id:stat.id,min:stat.value}))});
+   await call('trade_link',{url,open:true});
+  } catch (error) {setTradeMessage(String(error));}
+ }
+ return <section className="catalog"><h2>Build Checker · PoB2</h2>
   <div className="fields">
-   <label>Экспорт до замены<textarea rows={3} disabled={busy} value={before} placeholder={baseXml?'По умолчанию используется импортированная экипировка':undefined} onChange={e=>{setBefore(e.target.value);setResult(undefined)}}/></label>
-   <label>Экспорт после замены<textarea rows={3} disabled={busy} value={after} onChange={e=>{setAfter(e.target.value);setResult(undefined)}}/></label>
+   <label>Твой билд<textarea rows={3} disabled={busy} value={before} placeholder={baseXml?'По умолчанию используется импортированная экипировка':undefined} onChange={e=>{setBefore(e.target.value);setResult(undefined)}}/></label>
+   <label>Референс · необязательно<textarea rows={3} disabled={busy} value={after} onChange={e=>{setAfter(e.target.value);setResult(undefined)}}/></label>
   </div>
-  <button disabled={busy||!(before.trim()||baseXml)||!after.trim()} onClick={()=>void compare()}>Сравнить результаты PoB2</button>
+  <div className="actions">
+   {([['Файл билда',setBefore],['Файл референса',setAfter]] as const).map(([label,setInput])=>
+    <label key={label} className="file">{label}<input type="file" accept=".xml,.txt" disabled={busy} onChange={event=>{
+      const file=event.target.files?.[0];
+      if(file) void file.text().then(text=>{setInput(text);setResult(undefined);}).catch(error=>setError(String(error)));
+    }}/></label>)}
+  </div>
+  <button disabled={busy||!(before.trim()||baseXml)} onClick={()=>void compare()}>{after.trim() ? 'Сравнить билды' : 'Проверить билд'}</button>
   {error&&<p role="alert">{error}</p>}
+  {a&&<>
+   <h3>{a.title}</h3>
+   <div className="catalog-grid build-stats">{Object.entries(labels).filter(([key])=>a.stats.has(key)).map(([key,label])=>
+    <div key={key} className="catalog-item"><small>{label}</small><strong>{number(a.stats.get(key)!)}</strong></div>)}</div>
+   <div className="actions">{defenses.filter(key=>a.stats.has(key)).filter(key=>a.stats.get(key)!<(a.stats.get(key.replace('Resist','ResistMax')) ?? 75)).map(key=>
+    <small key={key} className="craft-affix">{labels[key]} · {number(a.stats.get(key)!)}%</small>)}</div>
+   <label>Что мешает билду?<input value={problem} onChange={event=>setProblem(event.target.value)} placeholder="Например, умираю на картах"/></label>
+   <div className="actions">
+    <button disabled={!problem.trim()} onClick={()=>setFocus(problem.trim())}>Подобрать проверки</button>
+    <button onClick={()=>void navigator.clipboard.writeText(JSON.stringify({problem,build:a.title,stats:Object.fromEntries(a.stats),
+      reference:b&&{title:b.title,stats:Object.fromEntries(b.stats)},changedSlots},null,2))
+      .then(()=>setTradeMessage('Сводка для чата скопирована')).catch(error=>setTradeMessage(String(error)))}>Скопировать сводку для чата</button>
+   </div>
+   {focus&&<ol>
+    {priority.slice(0,5).map(key=><li key={key}>{labels[key]} · {number(a.stats.get(key)!)} → {number(b.stats.get(key)!)}</li>)}
+    {!priority.length&&<li>{/урон|dps|damage/i.test(focus) ? 'Проверь выбранный основной скилл и условия расчёта в PoB2.' :
+      'Проверь сопротивления, здоровье и энергетический щит в карточках выше.'}</li>}
+    {changedSlots.length>0&&<li>Открой поиск по слотам референса ниже и сравни доступные варианты.</li>}
+   </ol>}
+  </>}
   {a&&b&&<>
    <p>{a.title} → {b.title}</p>
    {changed.length>0&&<p role="status">Различаются {changed.map(key=>contextLabels[key]).join(', ')}. Дельта учитывает все изменения между экспортами.</p>}
-   {changedSlots.length>0&&<p>Изменившиеся слоты активного набора · {changedSlots.join(', ')}</p>}
+   {changedSlots.length>0&&<div className="actions">{changedSlots.map(slot=>{const gear=b.slots.get(slot);return <button key={slot} disabled={!gear} onClick={()=>gear&&void findGear(gear)}>{slot} · Trade ↗</button>})}</div>}
    {changedSlots.length===0&&<p>Изменений экипировки активного набора в экспортах не найдено.</p>}
    {changed.length===0&&changedSlots.length===1&&<p>В проверенных разделах изменился один слот, остальные параметры совпадают.</p>}
    {main.length>0&&table(main)}
    {extra.length>0&&<details><summary>Другие общие показатели · {extra.length}</summary>{table(extra)}</details>}
    {common.length===0&&<p>Общих числовых показателей в экспортах нет.</p>}
   </>}
- </details></section>;
+ {tradeMessage&&<p role="status">{tradeMessage}</p>}
+ </section>;
 }

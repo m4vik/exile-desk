@@ -1,7 +1,7 @@
 import {materialPrices,type QuoteSource} from '../shared/materialPrices';
 import {read} from './native';
 
-export const materialCategories={Currency:'Валюта',Essences:'Эссенции',Ritual:'Ритуал',Runes:'Руны',SoulCores:'Ядра душ',Delirium:'Liquid Emotions'};
+export const materialCategories={Currency:'Валюта',Essences:'Эссенции',Ritual:'Ритуал',Runes:'Руны',SoulCores:'Ядра душ',Delirium:'Liquid Emotions',Breach:'Катализаторы'};
 export type MaterialCategory=keyof typeof materialCategories;
 
 export async function loadMaterialMarket(host:string,token:string,category:MaterialCategory,signal:AbortSignal){

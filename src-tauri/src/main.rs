@@ -8,13 +8,70 @@ mod hotkeys;
 mod item_clipboard;
 mod loot_filter;
 mod market_process;
+mod market_ocr;
 mod overlay;
+mod regex_shortcuts;
 mod zones;
+#[cfg(windows)]
+mod widescreen;
 
 #[derive(Default,Clone,Serialize,Deserialize)]
 struct Step { name:String,zone:String,hint:String }
 #[derive(Default,Clone,Serialize,Deserialize)]
-struct Run { build:String,steps:Vec<Step>,times:Vec<u64>,elapsed:u64,running:bool,finished:bool }
+#[serde(rename_all="camelCase")]
+struct Run {
+ build:String,steps:Vec<Step>,times:Vec<u64>,elapsed:u64,running:bool,finished:bool,
+ #[serde(default)] location_times:Vec<LocationTime>,
+ #[serde(default,skip_serializing_if="Option::is_none")] location_entry:Option<LocationEntry>,
+}
+#[derive(Clone,Serialize,Deserialize)]
+struct LocationTime { zone:String,duration:u64 }
+#[derive(Clone,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+struct LocationEntry { zone:String,started_at:u64 }
+impl Run {
+ fn enter_location(&mut self, zone:&str, elapsed:u64) -> bool {
+  let zone=zone.trim();
+  if self.location_entry.as_ref().is_some_and(|entry|zones::matches(&entry.zone,zone)){
+   return false;
+  }
+  let previous=self.location_entry.take();
+  if let Some(entry)=&previous {
+   let duration=elapsed.saturating_sub(entry.started_at);
+   if duration>0 {
+    if let Some(row)=self.location_times.iter_mut().find(|row|zones::matches(&row.zone,&entry.zone)){
+     row.duration+=duration;
+    }else{
+     self.location_times.push(LocationTime{zone:entry.zone.clone(),duration});
+    }
+   }
+  }
+  self.location_entry=(!zone.is_empty()).then(||LocationEntry{zone:zone.to_owned(),started_at:elapsed});
+  previous.is_some()||self.location_entry.is_some()
+ }
+}
+#[cfg(test)]
+#[test]
+fn location_timing_survives_old_history_and_saves_repeated_visits_at_finish() {
+ let old = r#"{"build":"route","steps":[],"times":[],"elapsed":0,"running":false,"finished":false}"#;
+ let mut run: Run=serde_json::from_str(old).unwrap();
+ run.running=true;
+ run.steps.push(Step::default());
+ assert!(run.enter_location("G1_2",0));
+ assert!(!run.enter_location("Clearfell",1000));
+ run.enter_location("The Grelwood",3000);
+ run.enter_location("",4000);
+ run.enter_location("Clearfell",4000);
+ run.elapsed=6000;
+ let db=Connection::open_in_memory().unwrap();
+ db.execute_batch("CREATE TABLE kv(k TEXT PRIMARY KEY,v TEXT);CREATE TABLE history(id INTEGER PRIMARY KEY,data TEXT);").unwrap();
+ let mut engine=Engine{db,run,since:None,log:String::new(),offset:0,pending:vec![],zone:String::new(),log_error:None,edit:false};
+ engine.split().unwrap();
+ let saved:String=engine.db.query_row("SELECT data FROM history",[],|row|row.get(0)).unwrap();
+ let saved:Run=serde_json::from_str(&saved).unwrap();
+ assert!(saved.finished && saved.location_entry.is_none());
+ assert_eq!(saved.location_times.iter().map(|time|time.duration).collect::<Vec<_>>(),[5000,1000]);
+}
 struct Engine { db:Connection,run:Run,since:Option<Instant>,log:String,offset:u64,pending:Vec<u8>,zone:String,log_error:Option<String>,edit:bool }
 impl Engine {
  fn elapsed(&self)->u64{self.run.elapsed+self.since.map_or(0,|t|t.elapsed().as_millis() as u64)}
@@ -28,7 +85,10 @@ impl Engine {
    if !self.run.running||target_idx<self.run.times.len()||target_idx>=self.run.steps.len(){return Ok(())}
    let mut next=self.snapshot();
    while next.times.len()<=target_idx{next.times.push(next.elapsed);}
-   if next.times.len()>=next.steps.len(){next.finished=true;next.running=false;}
+   if next.times.len()>=next.steps.len(){
+    next.enter_location("",next.elapsed);
+    next.finished=true;next.running=false;
+   }
    let data=serde_json::to_string(&next).map_err(err)?;let tx=self.db.transaction().map_err(err)?;
    if next.finished{tx.execute("INSERT INTO history(data) VALUES(?)",[&data]).map_err(err)?;}
    put(&tx,"run",&data)?;tx.commit().map_err(err)?;
@@ -59,10 +119,17 @@ type Shared=Mutex<Engine>;
  "start"=>{if !e.run.finished&&!e.run.steps.is_empty(){return Err("Сначала заверши или сбрось текущий забег".into())}
  let steps=steps.unwrap_or_default();if steps.is_empty()||steps.iter().any(|s|s.name.trim().is_empty()){return Err("Добавь этапы маршрута".into())}
  e.align_log();
- e.run=Run{build:build.unwrap_or_default(),steps,running:true,..Default::default()};e.since=Some(Instant::now());},
+ e.run=Run{build:build.unwrap_or_default(),steps,running:true,..Default::default()};e.since=Some(Instant::now());
+ let zone=e.zone.clone();e.run.enter_location(&zone,0);
+ },
  "split"=>{e.split()?},
- "pause" if e.run.running=>{e.run.elapsed=e.elapsed();e.run.running=false;e.since=None;},
- "resume" if !e.run.running&&!e.run.finished&&!e.run.steps.is_empty()=>{e.align_log();e.run.running=true;e.since=Some(Instant::now());},
+ "pause" if e.run.running=>{
+  let elapsed=e.elapsed();e.run.enter_location("",elapsed);e.run.elapsed=elapsed;e.run.running=false;e.since=None;
+ },
+ "resume" if !e.run.running&&!e.run.finished&&!e.run.steps.is_empty()=>{
+  let elapsed=e.run.elapsed;e.run.enter_location("",elapsed);e.align_log();
+  let zone=e.zone.clone();e.run.enter_location(&zone,elapsed);e.run.running=true;e.since=Some(Instant::now());
+ },
  "undo" if !e.run.finished=>{e.run.times.pop();},
  "reset"=>{e.run=Run::default();e.since=None}, _=>{} }
  e.save()?;drop(e);app.emit("changed",()).map_err(err)
@@ -83,14 +150,14 @@ fn find_default_client_log()->Option<String>{
  let found=find_default_client_log().ok_or("Client.txt не найден в стандартных папках PoE 2. Укажи путь в Настройках.")?;
  let mut e=state.lock().map_err(err)?;
  let (offset,zone)=log_tail(std::path::Path::new(&found)).map_err(err)?;
- put(&e.db,"log",&found)?;e.log=found.clone();e.offset=offset;e.zone=zone;e.log_error=None;e.pending.clear();
+ put(&e.db,"log",&found)?;e.log=found.clone();e.offset=offset;e.observe_zone(&zone)?;e.log_error=None;e.pending.clear();
  drop(e);app.emit("changed",()).map_err(err)?;
  Ok(found)
 }
 #[tauri::command] fn set_log(app:tauri::AppHandle,state:State<Shared>,path:String)->Result<(),String>{let mut e=state.lock().map_err(err)?;
  let p=PathBuf::from(&path);if !p.file_name().is_some_and(|n|n.eq_ignore_ascii_case("Client.txt")){return Err("Выбери файл Client.txt".into())}
  let (offset,zone)=log_tail(&p).map_err(err)?;
- put(&e.db,"log",&path)?;e.log=path;e.offset=offset;e.zone=zone;e.log_error=None;e.pending.clear();
+ put(&e.db,"log",&path)?;e.log=path;e.offset=offset;e.observe_zone(&zone)?;e.log_error=None;e.pending.clear();
  drop(e);app.emit("changed",()).map_err(err)}
 fn log_tail(path:&std::path::Path)->std::io::Result<(u64,String)>{
  let mut f=fs::File::open(path)?;
@@ -104,6 +171,13 @@ fn log_tail(path:&std::path::Path)->std::io::Result<(u64,String)>{
  Ok((end,zone))
 }
 impl Engine{
+ fn observe_zone(&mut self,zone:&str)->Result<(),String>{
+  self.zone=zone.to_owned();
+  let elapsed=self.elapsed();
+  if self.run.running && self.run.enter_location(zone,elapsed){self.save()?;}
+  Ok(())
+ }
+
  fn align_log(&mut self){
   if self.log.is_empty(){return}
   match log_tail(std::path::Path::new(&self.log)){
@@ -123,7 +197,7 @@ fn poll(e:&mut Engine)->Result<bool,String>{
  f.seek(SeekFrom::Start(e.offset)).map_err(err)?;let mut buf=vec![];let n=f.take(262144).read_to_end(&mut buf).map_err(err)?;
  e.offset+=n as u64;e.pending.extend(buf);let Some(end)=e.pending.iter().rposition(|x|*x==b'\n')else{return Ok(false)};
  let lines=e.pending.drain(..=end).collect::<Vec<_>>();let mut changed=false;
- for line in String::from_utf8_lossy(&lines).lines(){if let Some(z)=parse_zone(line){e.zone=z.to_owned();changed=true;
+ for line in String::from_utf8_lossy(&lines).lines(){if let Some(z)=parse_zone(line){e.observe_zone(z)?;changed=true;
  if e.run.running{
   let step_zones:Vec<&str>=e.run.steps.iter().map(|s|s.zone.as_str()).collect();
   if let Some(target)=zones::resolve_advance(&step_zones,e.run.times.len(),z){e.split_to(target)?;}
@@ -135,6 +209,7 @@ fn poll(e:&mut Engine)->Result<bool,String>{
      if !saved_steps.is_empty()&&(zones::matches(&saved_steps[0].zone,z)||zones::matches("The Riverbank",z)){
       e.run=Run{build:build_name.to_owned(),steps:saved_steps,running:true,..Default::default()};
       e.since=Some(Instant::now());
+      e.run.enter_location(z,0);
       let step_zones:Vec<&str>=e.run.steps.iter().map(|s|s.zone.as_str()).collect();
       if let Some(target)=zones::resolve_advance(&step_zones,0,z){e.split_to(target)?;}
       e.save()?;
@@ -188,6 +263,29 @@ fn trade_link(url: String, open: bool) -> Result<String,String> {
  if open{std::process::Command::new("explorer.exe").arg(&canonical).spawn().map_err(err)?;}
  Ok(canonical)
 }
+#[tauri::command]
+async fn quit_desktop(window: tauri::WebviewWindow, stop_server: bool) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Закрой Exile Desk из главного окна.".into());
+    }
+    let app = window.app_handle().clone();
+    {
+        let state = app.state::<Shared>();
+        state.lock().map_err(err)?.save()?;
+    }
+    if stop_server {
+        app.state::<market_process::LocalMarket>().stop()?;
+    }
+    #[cfg(windows)]
+    if let Ok(mut mode) = app.state::<Mutex<Result<widescreen::Widescreen, String>>>().lock() {
+        if let Ok(mode) = mode.as_mut() {
+            mode.stop();
+        }
+    }
+    app.exit(0);
+    Ok(())
+}
+
 fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder::new().build())
  .setup(|app|{
  let isolated=std::env::var_os("EXILE_DESK_PROFILE").map(PathBuf::from);let dir=isolated.clone().unwrap_or(app.path().app_data_dir()?);fs::create_dir_all(&dir)?;let mut db=Connection::open(dir.join("desk.sqlite"))?;
@@ -203,14 +301,25 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
  }
  let connection=get(&db,"connection")?.and_then(|value|serde_json::from_str::<serde_json::Value>(&value).ok());
  let market_host=connection.as_ref().and_then(|value|value["host"].as_str()).unwrap_or("http://127.0.0.1:4178");
- app.manage(market_process::LocalMarket::start(&app.path().resource_dir()?,&dir,market_host));
+ let resource_dir=app.path().resource_dir()?;
+ regex_shortcuts::init(&db)?;
  let mut engine=Engine{db,run,since:None,log,offset:0,pending:vec![],zone:String::new(),log_error:None,edit:false};
  engine.align_log();
  app.manage(Mutex::new(engine));
  hotkeys::init(app.handle())?;
+ #[cfg(windows)]
+ app.manage(Mutex::new(widescreen::Widescreen::start(app.handle().clone()).map_err(err)));
  for config in &app.config().app.windows {
-  tauri::WebviewWindowBuilder::from_config(app,config)?.build()?;
+  let window=tauri::WebviewWindowBuilder::from_config(app,config).and_then(|builder|{
+   let builder=if isolated.is_some(){builder.data_directory(dir.join("webview"))}else{builder};
+   builder.build()
+  });
+  if let Err(error)=window {
+   let _=fs::write(dir.join("startup-error.log"),format!("{}: {error}",config.label));
+   return Err(error.into());
+  }
  }
+ app.manage(market_process::LocalMarket::start(&resource_dir,&dir,market_host));
  let h=app.handle().clone();std::thread::spawn(move||{let mut counter=0;loop{
   std::thread::sleep(Duration::from_millis(500));
   let st=h.state::<Shared>();let mut e=st.lock().unwrap();
@@ -222,8 +331,11 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
  }});Ok(())
  }).on_window_event(|w,event|{
   if let tauri::WindowEvent::CloseRequested{api,..}=event{
-   if w.label()=="main"{if let Ok(e)=w.state::<Shared>().lock(){let _=e.save();}w.state::<market_process::LocalMarket>().stop();w.app_handle().exit(0);}
+   if w.label()=="main"{
+    api.prevent_close();
+    let _=w.emit("desktop-close-requested", ());
+   }
    if w.label()=="overlay"{api.prevent_close();let _=overlay::open_overlay(w.app_handle().clone(),"hide".into());}
   }
  })
- .invoke_handler(tauri::generate_handler![data_get,data_set,compare_set_craft_library,status,history,action,detect_client_log,set_log,hud,open_craft_video,trade_link,overlay::open_overlay,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey]).run(tauri::generate_context!()).expect("Exile Desk");}
+ .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,open_craft_video,trade_link,overlay::open_overlay,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}

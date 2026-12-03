@@ -1,4 +1,6 @@
-import React, {useEffect, useState} from 'react';
+import {CampaignRewardHint} from './campaignRewardHint';
+import {PobStats} from './pobStats';
+import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ACT_META, classifyStepKind, detectStepAct} from '../shared/campaignTracker';
 import {displayZone} from './actOneRoute';
@@ -26,6 +28,8 @@ import {
 } from './native';
 import {QuickPrice} from './quickPrice';
 import {QuickWheel} from './quickWheel';
+import {RegexMenu, RegexSettings, useRegexLibrary} from './regexLibrary';
+import {regexCategoryCommands} from '../shared/regexLibrary';
 import {sameRoute} from './reference';
 import {ReferencesPage} from './references';
 import {Ritual} from './ritual';
@@ -37,21 +41,72 @@ const overlayWindow = new URLSearchParams(location.search).has('overlay');
 if (hudMode || overlayWindow) document.documentElement.dataset.window = 'overlay';
 
 const TABS = [
-  {id: 'Кампания', icon: 'waystone', desc: 'Авто-трекер актов, сплиты и HUD как в Exile UI'},
-  {id: 'Рынок', icon: 'divine', desc: 'Курсы валют, графики, сканер и флип-верстак'},
+  {id: 'Кампания', icon: 'waystone', desc: 'Маршрут по актам, отслеживание зон и HUD'},
+  {id: 'Рынок', icon: 'divine', desc: 'История обменов, расчёт перепродажи и поиск на Trade'},
   {id: 'Предметы', icon: 'mirror', desc: 'Сравнение, PoB2-экипировка и сундук'},
-  {id: 'Крафт', icon: 'regal', desc: 'Верстак сфер, Омены, симулятор и бюджет'},
+  {id: 'Крафт', icon: 'regal', desc: 'Рецепты, тренировка на выбранной базе и список покупок'},
   {id: 'Библиотека', icon: 'chaos', desc: 'Заметки, чек-листы и regex'},
   {id: 'Лут-фильтр', icon: 'artificers', desc: 'Редактор, версии и цены'},
   {id: 'Ритуал', icon: 'whittling', desc: 'Визуальный подбор наград за Tribute'},
-  {id: 'Instilling', icon: 'augment', desc: 'Пассивки и Liquid Emotions'},
+  {id: 'Зачарование', icon: 'Solar Amulet', desc: 'Подбор пассивки на амулет и список Liquid Emotions'},
+  {id: 'Build Checker', icon: 'mirror', desc: 'Статы и сравнение билдов PoB2'},
   {id: 'Справочники', icon: 'exalted', desc: 'Классы, бонусы, руны и убежища'},
 ] as const;
 
-const WHEEL_TOOLS = [...TABS.slice(0, 7), {id: 'Проверка', icon: 'divine'}];
-type OverlayLayout = 'compact' | 'expand' | 'price' | 'hide';
+const WHEEL_TOOLS = [...TABS.slice(0, 7), {id: 'Проверка', icon: 'divine'}, {id:'Regex',icon:'alchemy'}];
+type RegexMenuCommand = 'regex-menu' | typeof regexCategoryCommands[number] | `regex-custom:${string}`;
+type OverlayLayout = 'compact' | 'expand' | 'price' | 'hide' | RegexMenuCommand;
+const isRegexMenu = (layout: string): layout is RegexMenuCommand =>
+  layout === 'regex-menu' || layout.startsWith('regex-custom:') || regexCategoryCommands.some(command => command === layout);
+
+function isChord(event: KeyboardEvent, shortcut: string) {
+  const parts = shortcut.toLowerCase().split('+').map(part => part.trim());
+  const key = parts.pop();
+  return Boolean(key && (event.key.toLowerCase() === key || event.code.toLowerCase() === key) &&
+    event.ctrlKey === parts.some(value => value === 'control' || value === 'ctrl') &&
+    event.shiftKey === parts.includes('shift') && event.altKey === parts.includes('alt') &&
+    event.metaKey === parts.some(value => ['super','win','meta','command'].includes(value)));
+}
 
 const DEFAULT_CAMPAIGN_BUILD = 'Кампания до Атласа · 0.5.5';
+
+function DesktopCloseDialog() {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const subscription = subscribe('desktop-close-requested', () => {
+      if (dialog.current && !dialog.current.open) {
+        setError('');
+        dialog.current.showModal();
+      }
+    });
+    return () => {void subscription.then(stop => stop());};
+  }, []);
+
+  async function close(stopServer: boolean) {
+    setPending(true);
+    setError('');
+    try {
+      await call('quit_desktop', {stopServer});
+    } catch (issue) {
+      setError(String(issue));
+      setPending(false);
+    }
+  }
+
+  return <dialog ref={dialog} className="desktop-close-dialog" aria-labelledby="desktop-close-title"
+    onCancel={event => {if (pending) event.preventDefault();}}>
+    <h2 id="desktop-close-title">Закрыть Exile Desk?</h2>
+    <p>Оверлей и хоткеи выключатся. Сервер рынка можно оставить в фоне.</p>
+    {error && <p role="alert">{error}</p>}
+    <div className="actions">
+      <button type="button" className="primary" disabled={pending} onClick={() => void close(true)}>Закрыть вместе с сервером</button>
+      <button type="button" disabled={pending} onClick={() => void close(false)}>Оставить сервер в фоне</button>
+      <button type="button" autoFocus disabled={pending} onClick={() => dialog.current?.close()}>Отмена</button>
+    </div>
+  </dialog>;
+}
 
 function App() {
   const [page, setPage] = useState('Кампания');
@@ -72,6 +127,11 @@ function App() {
   const [wheelOpen, setWheelOpen] = useState(overlayWindow);
   const [priceRequest, setPriceRequest] = useState(0);
   const [itemPreview, setItemPreview] = useState<{raw: string}>();
+  const regex = useRegexLibrary();
+  const [regexMenu,setRegexMenu] = useState<{command:RegexMenuCommand; revision:number}>();
+  function showRegexMenu(mode: 'toggle' | OverlayLayout) {
+    setRegexMenu(current => isRegexMenu(mode) ? {command:mode,revision:(current?.revision ?? 0) + 1} : undefined);
+  }
 
   function overlayLayout(mode: 'toggle' | OverlayLayout, nextPage?: string) {
     if (nextPage) {
@@ -83,11 +143,13 @@ function App() {
     } else {
       setPriceRequest(mode === 'price' ? request => request + 1 : 0);
       setWheelOpen(current => (mode === 'toggle' ? !current : mode === 'compact'));
+      showRegexMenu(mode);
     }
   }
 
   function openWheelTool(nextPage: string) {
     if (nextPage === 'Проверка') overlayLayout('price');
+    else if (nextPage === 'Regex') overlayLayout('regex-menu');
     else overlayLayout('expand', nextPage);
   }
 
@@ -162,6 +224,7 @@ function App() {
     const sub = subscribe<OverlayLayout>('overlay-layout', layout => {
       setWheelOpen(layout === 'compact');
       setPriceRequest(layout === 'price' ? request => request + 1 : 0);
+      showRegexMenu(layout);
     });
     return () => {
       void sub.then(f => f());
@@ -169,12 +232,40 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (!isTauri() || overlayWindow || hudMode) return;
+    const sub = subscribe<string>('regex-hotkey-error',setError);
+    return () => {void sub.then(stop => stop());};
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && (overlayWindow || wheelOpen || priceRequest) && !e.defaultPrevented) {
+      if (e.key === 'Escape' && (overlayWindow || wheelOpen || priceRequest || regexMenu) && !e.defaultPrevented) {
         overlayLayout('hide');
         return;
       }
       if (isTauri() || hudMode || e.repeat) return;
+      if (!(e.target instanceof HTMLElement && e.target.closest('input,textarea,select,[contenteditable="true"]'))) {
+        const category = Object.entries(regex.library.categoryKeys ?? {}).find(([,key]) => isChord(e,key))?.[0];
+        const favorite = Object.entries(regex.library.favoriteKeys ?? {}).find(([,key]) => isChord(e,key))?.[0];
+        const quickId = isChord(e,regex.library.quickKey ?? '') ? regex.library.quickId : favorite;
+        const entry = quickId && regex.library.entries.find(item => item.id === quickId);
+        if (category || entry) {
+          e.preventDefault();
+          if (category) overlayLayout(`regex-custom:${category}`);
+          else if (entry) guard(() => navigator.clipboard.writeText(entry.query));
+          return;
+        }
+      }
+      for (const command of ['regex-menu', ...regexCategoryCommands, 'regex-quick'] as const) {
+        const key = bindings[command]?.key;
+        if (!key || !isChord(e,key)) continue;
+        e.preventDefault();
+        if (command === 'regex-quick') {
+          const entry = regex.library.entries.find(item => item.id === regex.library.quickId);
+          if (entry) guard(() => navigator.clipboard.writeText(entry.query));
+        } else overlayLayout(command);
+        return;
+      }
       if (
         e.shiftKey &&
         !e.altKey &&
@@ -203,7 +294,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [snap?.hudVisible, snap?.edit, wheelOpen, priceRequest]);
+  }, [snap?.hudVisible, snap?.edit, wheelOpen, priceRequest, regexMenu, regex.library, bindings]);
 
   const current = run?.steps[run.times.length];
   const nextStep = run?.steps[run.times.length + 1];
@@ -266,6 +357,7 @@ function App() {
           <StepKindIcon kind={kind} size={17} />
           <strong>{current?.name || (run?.finished ? 'Финиш' : 'Ожидание входа в зону')}</strong>
         </div>
+        <CampaignRewardHint zone={snap?.zone || current?.zone} />
         <HudStepHint hint={current?.hint} />
         {nextStep && !run?.finished && (
           <div className="hud-next-line">
@@ -292,14 +384,18 @@ function App() {
       }}
     />
   );
+  const regexPopup = regexMenu && <RegexMenu key={regexMenu.revision} library={regex.library} update={regex.update} command={regexMenu.command}
+    onClose={() => overlayLayout('hide')} onEdit={() => overlayLayout('expand','Библиотека')}/>;
 
   return (
     <>
+      {isTauri() && !overlayWindow && <DesktopCloseDialog />}
       {overlayWindow && wheelOpen && (
         <QuickWheel tools={WHEEL_TOOLS} open={openWheelTool} onClose={() => overlayLayout('hide')} />
       )}
       {overlayWindow && price}
-      <div className={overlayWindow ? 'app app-overlay' : 'app'} hidden={overlayWindow && (wheelOpen || priceRequest > 0)}>
+      {overlayWindow && regexPopup}
+      <div className={overlayWindow ? 'app app-overlay' : 'app'} hidden={overlayWindow && (wheelOpen || priceRequest > 0 || !!regexMenu)}>
         <aside>
           <button
             className="brand"
@@ -339,7 +435,7 @@ function App() {
               <small className="header-meta">
                 {active
                   ? `Забег: ${run?.build} · ${clock(elapsed)}`
-                  : 'Path of Exile 2 · авто-трекер кампании, рынок и игровой оверлей'}
+                  : TABS.find(tab => tab.id === page)?.desc}
               </small>
             </div>
             <div className="toolbar">
@@ -416,6 +512,7 @@ function App() {
                 Сохранить подключение
               </button>
               <HotkeySettings bindings={bindings} onChange={setBindings} />
+              <RegexSettings library={regex.library} update={regex.update} bindings={bindings} onBindings={setBindings}/>
             </section>
           ) : page === 'Инструменты' ? (
             <section>
@@ -437,7 +534,7 @@ function App() {
             </section>
           ) : page === 'Рынок' ? (
             <MarketPage host={host} token={token} />
-          ) : page === 'Instilling' ? (
+          ) : page === 'Зачарование' ? (
             <Instilling host={host} token={token} />
           ) : page === 'Ритуал' ? (
             <Ritual host={host} token={token} />
@@ -445,10 +542,12 @@ function App() {
             <LootFilter host={host} token={token} />
           ) : page === 'Предметы' ? (
             <Items host={host} token={token} preview={itemPreview} />
+          ) : page === 'Build Checker' ? (
+            <PobStats />
           ) : page === 'Справочники' ? (
             <ReferencesPage />
           ) : page === 'Библиотека' || page === 'Крафт' ? (
-            <Library host={host} token={token} key={page} craft={page === 'Крафт'} />
+            <Library host={host} token={token} key={page} craft={page === 'Крафт'} regex={regex}/>
           ) : (
             <CampaignTracker
               snap={snap}
@@ -495,6 +594,7 @@ function App() {
           </div>
         )}
         {!isTauri() && price && <div className="wheel-preview">{price}</div>}
+        {!isTauri() && regexPopup && <div className="wheel-preview">{regexPopup}</div>}
       </div>
     </>
   );

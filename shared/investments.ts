@@ -1,0 +1,61 @@
+export const investmentDay = 86400;
+export const investmentDays = [1, 2, 3, 4, 5, 6, 7, 14, 30, 45] as const;
+export type InvestmentDay = typeof investmentDays[number];
+export const investmentQuotes = {exalted: 'CurrencyAddModToRare', divine: 'CurrencyModValues'} as const;
+export type InvestmentQuote = keyof typeof investmentQuotes;
+
+// Confirmed launch times from GGG announcements, expressed in UTC.
+const leagueLaunches: Readonly<Record<string, string>> = {
+  'Forbidden Rites': '2026-09-04T20:00:00Z',
+  'Runes of Aldur': '2026-05-29T20:00:00Z',
+};
+export function leagueLaunch(league: string) {
+  const utc = leagueLaunches[league.replace(/^HC /, '')];
+  return utc ? Date.parse(utc) / 1000 : undefined;
+}
+
+export const historicalStarts = Object.values(leagueLaunches).map(value => Date.parse(value) / 1000);
+export function investmentHistoryHours(start: number) {
+  return investmentDays.flatMap(day => [3, 7, 11, 15, 19, 23].map(hour => start + (day - 1) * investmentDay + hour * 3600));
+}
+
+export type InvestmentPoint = {day: number; price: number; units: number; turnover: number; hours: number};
+export type InvestmentRow = {item: string; points: InvestmentPoint[]};
+export type InvestmentTimeline = {
+  league: string;
+  start: number | null;
+  anchor: 'launch' | 'archive';
+  days: {day: number; hours: number}[];
+  rows: InvestmentRow[];
+};
+
+export function projectInvestment(buy: InvestmentPoint, sell: InvestmentPoint, budget: number, maxShare = 1) {
+  if (![buy.price, sell.price, buy.units, sell.units, budget, maxShare].every(value => Number.isFinite(value) && value > 0) || maxShare > 1) return null;
+  const affordable = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(budget / buy.price));
+  const successorCost = (affordable + 1) * buy.price;
+  const byBudget = affordable < Number.MAX_SAFE_INTEGER && Number.isFinite(successorCost) && successorCost - budget <= Number.EPSILON * budget
+    ? affordable + 1 : affordable;
+  const volumeLimit = Math.floor(Math.min(buy.units, sell.units) * maxShare);
+  const quantity = Math.min(byBudget, volumeLimit);
+  const spent = quantity * buy.price;
+  const proceeds = quantity * sell.price;
+  if (!Number.isFinite(proceeds)) return null;
+  return {
+    quantity, spent, proceeds, profit: proceeds - spent,
+    buyShare: quantity / buy.units, sellShare: quantity / sell.units,
+    limitedByVolume: quantity < byBudget,
+  };
+}
+
+export function rankInvestments(rows: InvestmentRow[], buyDay: number, sellDay: number, quote: InvestmentQuote) {
+  const minTurnover = quote === 'exalted' ? 100 : 1;
+  return rows.flatMap(row => {
+    const buy = row.points.find(point => point.day === buyDay);
+    const sell = row.points.find(point => point.day === sellDay);
+    if (!buy || !sell || Math.min(buy.hours, sell.hours) < 3) return [];
+    const gain = sell.price / buy.price - 1;
+    const liquidity = Math.min(buy.turnover, sell.turnover);
+    const score = Math.log1p(Math.max(0, gain)) * Math.log1p(liquidity);
+    return [{...row, buy, sell, gain, liquidity, score, liquid: liquidity >= minTurnover}];
+  }).sort((a, b) => Number(b.liquid) - Number(a.liquid) || b.score - a.score || b.gain - a.gain);
+}

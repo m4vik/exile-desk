@@ -1,5 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {compareLocations, enterLocation, locationTotals, type LocationTiming} from '../shared/campaignLocationTimes.ts';
+
+test('Время повторных визитов суммируется и сравнивается по коду или имени локации', () => {
+  const run: LocationTiming = {};
+  enterLocation(run, 'G1_2', 500);
+  enterLocation(run, 'Clearfell', 1500);
+  enterLocation(run, 'The Grelwood', 3500);
+  enterLocation(run, '', 4500);
+  enterLocation(run, 'Clearfell', 4500);
+  assert.deepEqual(compareLocations(locationTotals(run, 6500), [{zone:'Clearfell',duration:6000}]), [
+    {zone:'G1_2',duration:5000,previous:6000,delta:-1000},
+    {zone:'The Grelwood',duration:1000,previous:undefined,delta:undefined},
+  ]);
+});
 import {
   classifyStepKind,
   isTownZone,

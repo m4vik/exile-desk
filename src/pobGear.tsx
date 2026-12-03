@@ -1,3 +1,5 @@
+import {CurrencyIcon} from './currencyArt';
+import {parseItemPreview} from '../shared/itemPreview';
 import React, {useEffect, useState} from 'react';
 import {compareWeaponDps} from '../shared/pobBuild';
 import {read, write} from './native';
@@ -130,6 +132,13 @@ export function PobGearPanel({candidate}: {candidate: string}) {
                 </select>
               </label>
             </div>
+            {slot && (() => {
+              const item = parseItemPreview(slot.text);
+              return item && <div className="instil-summary">
+                <CurrencyIcon id={item.name} fallbackId={item.base} size={48}/>
+                <div><strong>{item.name}</strong><br/><small>{item.base || item.itemClass}</small></div>
+              </div>;
+            })()}
             {slot && <details>
               <summary>Текст предмета из PoB2</summary>
               <pre>{slot.text}</pre>

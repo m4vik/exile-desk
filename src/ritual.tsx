@@ -3,6 +3,7 @@ import {bestRitualPlan, type RitualReward} from '../shared/ritual';
 import {CurrencyIcon} from './currencyArt';
 import {loadMaterialMarket} from './materialMarket';
 
+const normalize = (s: string) => s.trim().toLowerCase();
 const format = (n: number) => n.toLocaleString('ru', {maximumFractionDigits: 6});
 
 const QUICK_RITUAL_ITEMS: Array<{name: string; icon: string; tribute: number; quantity: number; demoPrice: number}> = [
@@ -17,11 +18,12 @@ const QUICK_RITUAL_ITEMS: Array<{name: string; icon: string; tribute: number; qu
 ];
 
 export function Ritual({host, token}: {host: string; token: string}) {
-  const [items, setItems] = useState<Array<{id: string; name: string; tribute: number; quantity: number; price: number | null}>>([]);
+  const [items, setItems] = useState<Array<{id: string; name: string; tribute: number | null; quantity: number; price: number | null}>>([]);
   const [raw, setRaw] = useState('');
-  const [budget, setBudget] = useState('5000');
+  const [budget, setBudget] = useState('');
   const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof loadMaterialMarket>>>();
-  const [request, setRequest] = useState(0);
+  const [request, setRequest] = useState(1);
+  const [demo, setDemo] = useState(false);
   const [message, setMessage] = useState('');
   const [result, setResult] = useState<{rewards: RitualReward[]; plan: ReturnType<typeof bestRitualPlan>; market: boolean}>();
 
@@ -31,37 +33,39 @@ export function Ritual({host, token}: {host: string; token: string}) {
     setSnapshot(undefined);
     setResult(undefined);
     setMessage('Загрузка цен…');
-    void loadMaterialMarket(host, token, 'Ritual', controller.signal).then(
-      data => {
-        if (!controller.signal.aborted) {
-          setSnapshot(data);
-          setMessage('Цены Ritual обновлены.');
-        }
-      },
-      e => {
-        if (!controller.signal.aborted) setMessage(String(e));
-      },
-    );
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    void Promise.allSettled((['Ritual', 'Currency'] as const).map(category => loadMaterialMarket(host, token, category, signal))).then(results => {
+      if (controller.signal.aborted) return;
+      const loaded = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      if (!loaded.length) {setMessage('Цены недоступны. Можно открыть пример расчёта.'); return;}
+      setSnapshot({quotes: loaded.flatMap(data => data.quotes), source: loaded[0].source});
+      setMessage('');
+    });
     return () => controller.abort();
   }, [host, token, request]);
 
   function addQuickItem(preset: (typeof QUICK_RITUAL_ITEMS)[number]) {
-    const normalize = (s: string) => s.trim().toLowerCase();
-    const quote = snapshot?.quotes.find(q => normalize(q.name) === normalize(preset.name))?.price;
-    const next = [
-      ...items,
-      {
-        id: crypto.randomUUID(),
-        name: preset.name,
-        tribute: preset.tribute,
-        quantity: preset.quantity,
-        price: quote ?? preset.demoPrice,
-      },
-    ];
+    const next = [...items, {
+      id: crypto.randomUUID(), name: preset.name, tribute: demo ? preset.tribute : null,
+      quantity: demo ? preset.quantity : 1, price: demo ? preset.demoPrice : null,
+    }];
     setItems(next);
     setResult(undefined);
     setMessage('');
   }
+
+  function showExample() {
+    setDemo(true);
+    setBudget('5000');
+    setItems(QUICK_RITUAL_ITEMS.slice(0, 5).map(preset => ({
+      id: crypto.randomUUID(), name: preset.name, tribute: preset.tribute, quantity: preset.quantity, price: preset.demoPrice,
+    })));
+    setResult(undefined);
+    setMessage('');
+  }
+
+  const marketPrices = new Map(snapshot?.quotes.map(quote => [normalize(quote.name), quote.price]));
+  const priceOf = (item: {name: string; price: number | null}) => item.price ?? marketPrices.get(normalize(item.name)) ?? null;
 
   function calculateFromVisual(sourceItems = items, budgetStr = budget) {
     setMessage('');
@@ -79,11 +83,15 @@ export function Ritual({host, token}: {host: string; token: string}) {
       setMessage('Нажми на иконки наград выше, чтобы добавить лоты алтаря.');
       return;
     }
+    if (sourceItems.some(item => item.tribute === null)) {
+      setMessage('Укажи Tribute на карточке каждого лота.');
+      return;
+    }
     const rewards: RitualReward[] = sourceItems.map(item => ({
       name: item.name,
-      tribute: item.tribute,
+      tribute: item.tribute!,
       quantity: item.quantity,
-      price: item.price,
+      price: priceOf(item),
     }));
     setResult({rewards, plan: bestRitualPlan(rewards, budgetNum), market: !!snapshot});
   }
@@ -132,13 +140,15 @@ export function Ritual({host, token}: {host: string; token: string}) {
       <div className="sectionhead">
         <div>
           <h2>Алтарь Ritual · подбор покупок</h2>
-          <small>Кликай иконки наград с алтаря — алгоритм сам выберет максимальную выгоду под твой Tribute</small>
+          <small>Выбери награды с алтаря и укажи их Tribute. Расчёт подберёт лоты с наибольшей суммарной оценкой.</small>
         </div>
         <button type="button" onClick={() => setRequest(n => n + 1)}>
           Обновить цены poe.ninja
         </button>
       </div>
 
+      {!items.length && <div className="actions"><button type="button" onClick={showExample}>Показать пример алтаря</button></div>}
+      {demo && <p role="status">Пример · значения Tribute и цены условные.</p>}
       {snapshot && (
         <small className="muted">
           poe.ninja · {snapshot.source.league} · {new Date(snapshot.source.received).toLocaleString('ru')}
@@ -191,7 +201,7 @@ export function Ritual({host, token}: {host: string; token: string}) {
             <CurrencyIcon id={preset.icon} size={30} />
             <span>
               <strong>{preset.name}</strong>
-              <small className="mono">×{preset.quantity} · {preset.tribute} Trib</small>
+              <small className="mono">{marketPrices.has(normalize(preset.name)) ? format(marketPrices.get(normalize(preset.name))!) + ' Divine' : '＋ Добавить лот'}</small>
             </span>
           </button>
         ))}
@@ -201,7 +211,7 @@ export function Ritual({host, token}: {host: string; token: string}) {
         <div className="ritual-basket">
           <div className="sectionhead">
             <h3>Лоты на алтаре ({items.length})</h3>
-            <button type="button" onClick={() => {setItems([]); setResult(undefined);}}>
+            <button type="button" onClick={() => {setItems([]); setResult(undefined); setDemo(false);}}>
               Очистить
             </button>
           </div>
@@ -230,9 +240,10 @@ export function Ritual({host, token}: {host: string; token: string}) {
                       type="number"
                       min="0"
                       style={{maxWidth: 110}}
-                      value={item.tribute}
+                      value={item.tribute ?? ''}
+                      placeholder="С алтаря"
                       onChange={e => {
-                        const val = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                        const val = e.target.value === '' ? null : Math.max(0, Math.floor(Number(e.target.value) || 0));
                         setItems(prev => prev.map((r, i) => (i === idx ? {...r, tribute: val} : r)));
                         setResult(undefined);
                       }}
@@ -260,6 +271,7 @@ export function Ritual({host, token}: {host: string; token: string}) {
                       min="0"
                       style={{maxWidth: 100}}
                       value={item.price ?? ''}
+                      placeholder={priceOf(item) === null ? '—' : format(priceOf(item)!)}
                       onChange={e => {
                         const val = e.target.value === '' ? null : Number(e.target.value);
                         setItems(prev => prev.map((r, i) => (i === idx ? {...r, price: val} : r)));

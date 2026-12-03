@@ -7,6 +7,8 @@ import {
   rollAlchemy,
   rollCraft,
   type CraftItem,
+  type Entry,
+  type Modifier,
   type Operation,
   type Rarity,
   type Side,
@@ -17,10 +19,19 @@ import {
   CRAFT_MECHANICS_VERSION, MAX_CRAFT_EXPORT_BYTES, findCraftRecipeStep, readCraftProject, sameCraftRecipeStep, writeCraftProject,
   type CraftLibrary, type CraftProject, type CraftRecipeStep, type CraftStep, type SavedCraftProject,
 } from '../shared/craftProject';
+import basePools from './craftBasePools.json';
 import {CurrencyIcon} from './currencyArt';
 import {call, read} from './native';
 
 const LIBRARY_KEY = 'craft-project-library-v1';
+
+const catalogSource = 'Пул модов MultiTool / RePoE';
+const catalogBases = basePools.map(({entries, ...base}) => ({...base, entries: entries as Entry[]}));
+const catalogPool = (base: (typeof catalogBases)[number]): CraftPool => ({
+  base: base.base, patch: '0.5.5', source: catalogSource, entries: base.entries, weightsVerified: false,
+});
+const initialBase = catalogBases[0];
+const rarityTitle = {normal: 'Обычный', magic: 'Магический', rare: 'Редкий'} as const;
 
 const OPERATION_ICONS: Record<Operation, {icon: string; short: string}> = {
   transmute: {icon: 'transmute', short: 'Transmute'},
@@ -31,12 +42,12 @@ const OPERATION_ICONS: Record<Operation, {icon: string; short: string}> = {
   annul: {icon: 'annul', short: 'Annul'},
   chaos: {icon: 'chaos', short: 'Chaos'},
   omen_whittling: {icon: 'whittling', short: 'Whittling'},
-  omen_sinistral_exalt: {icon: 'whittling', short: '+Префикс'},
-  omen_dextral_exalt: {icon: 'whittling', short: '+Суффикс'},
-  omen_sinistral_annul: {icon: 'whittling', short: '−Префикс'},
-  omen_dextral_annul: {icon: 'whittling', short: '−Суффикс'},
-  essence: {icon: 'essence', short: 'Essence'},
-  perfect_essence: {icon: 'essence', short: 'Perf. Ess.'},
+  omen_sinistral_exalt: {icon: 'Omen of Sinistral Exaltation', short: '+Префикс'},
+  omen_dextral_exalt: {icon: 'Omen of Dextral Exaltation', short: '+Суффикс'},
+  omen_sinistral_annul: {icon: 'Omen of Sinistral Annulment', short: '−Префикс'},
+  omen_dextral_annul: {icon: 'Omen of Dextral Annulment', short: '−Суффикс'},
+  essence: {icon: 'Greater Essence of Abrasion', short: 'Essence'},
+  perfect_essence: {icon: 'Perfect Essence of Abrasion', short: 'Perfect Essence'},
   artificer: {icon: 'artificers', short: 'Artificer'},
   vaal: {icon: 'vaal', short: 'Vaal Orb'},
 };
@@ -88,10 +99,12 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [presetId, setPresetId] = useState(BUILTIN_CRAFT_POOLS[0].id);
-  const [base, setBase] = useState('');
-  const [level, setLevel] = useState('82');
-  const [imported, setImported] = useState<CraftPool>();
-  const [kind, setKind] = useState('rare');
+  const [base, setBase] = useState(initialBase.base);
+  const [level, setLevel] = useState(String(initialBase.defaultItemLevel));
+  const [imported, setImported] = useState<CraftPool | undefined>(() => catalogPool(initialBase));
+  const [pickedMods, setPickedMods] = useState<Modifier[]>([]);
+  const [modSearch, setModSearch] = useState('');
+  const [kind, setKind] = useState('normal');
   const [mods, setMods] = useState('');
   const [pool, setPool] = useState('');
   const [operation, setOperation] = useState<Operation>('exalt');
@@ -99,7 +112,7 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
   const [essenceGroup, setEssenceGroup] = useState('');
   const [goalGroups, setGoalGroups] = useState<string[]>([]);
   const [attemptCost, setAttemptCost] = useState('');
-  const [socketLimit, setSocketLimit] = useState<0 | 1 | 2>(0);
+  const [socketLimit, setSocketLimit] = useState<0 | 1 | 2>(initialBase.socketLimit as 0 | 1 | 2);
   const [sockets, setSockets] = useState('0');
   const [vaalOutcome, setVaalOutcome] = useState('');
 
@@ -208,6 +221,24 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
+  const isCatalogPool = imported?.source === catalogSource;
+  function chooseBase(chosen: (typeof catalogBases)[number]) {
+    setImported(catalogPool(chosen));
+    setBase(chosen.base);
+    setLevel(String(chosen.defaultItemLevel));
+    setKind('normal');
+    setSocketLimit(chosen.socketLimit as 0 | 1 | 2);
+    setSockets('0');
+    setPickedMods([]);
+    setModSearch('');
+    setError('');
+  }
+
+  function toggleStartingMod(entry: Entry) {
+    setPickedMods(previous => previous.includes(entry) ? previous.filter(mod => mod !== entry) :
+      [...previous.filter(mod => mod.group !== entry.group), entry]);
+  }
+
   function loadBuiltinPool(id: string) {
     const chosen = BUILTIN_CRAFT_POOLS.find(p => p.id === id);
     if (!chosen) return;
@@ -231,7 +262,7 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
       const rarity: Rarity = kind === 'normal' ? 'normal' : kind.startsWith('magic') ? 'magic' : 'rare';
       const rareLimit = kind.endsWith('jewel') ? 2 : 3;
       const limit = rarity === 'normal' ? 0 : rarity === 'magic' ? 1 : rareLimit;
-      const affixes = rarity === 'normal' ? [] : readAffixes(mods, false);
+      const affixes = rarity === 'normal' ? [] : isCatalogPool ? pickedMods : readAffixes(mods, false);
       const name = imported?.base ?? base.trim();
       if (!name) throw Error('Укажи название базы.');
       const itemLevel = level.trim() ? Number(level) : undefined;
@@ -343,10 +374,9 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
   return (
     <section ref={simulator}>
       <details open>
-        <summary>Симулятор крафта · PoE 2</summary>
+        <summary>Тренировка крафта</summary>
         <p>
-          Выбери встроенный версионированный пул PoE 2 (патч 0.5.5), импортируй собственный JSON или задай моды вручную.
-          Встроенные пулы подходят для тренировки. Числовой прогноз доступен для поддерживаемых операций с подтверждёнными весами.
+          Выбери базу, добавь стартовые моды и попробуй сферы на виртуальном предмете.
         </p>
 
         <fieldset disabled={!ready || busy} style={{border: 0, padding: 0, margin: 0}}>
@@ -380,8 +410,17 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
           </div>
           {message && <p role="status">{message}</p>}
           <details open={!project}>
-            <summary>Новый проект · база и пул модификаторов</summary>
+            <summary>Новая заготовка</summary>
 
+            <div className="craft-base-grid" aria-label="Базы из игры">
+              {catalogBases.map(item => <button key={item.id} type="button" onClick={() => chooseBase(item)}
+                aria-pressed={isCatalogPool && imported?.base === item.base}>
+                <CurrencyIcon id={item.id} size={48}/><span><strong>{item.base}</strong><small>{item.label}</small></span>
+              </button>)}
+            </div>
+
+            <details className="craft-advanced">
+              <summary>Импорт и ручная настройка пула</summary>
             <div className="actions">
               <select
                 aria-label="Встроенный пул PoE 2"
@@ -424,10 +463,11 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
                 </button>
               )}
             </div>
+            </details>
 
             {imported && (
               <p>
-                <strong>{imported.base}</strong> · патч {imported.patch} · {imported.source} · {imported.entries.length}{' '}
+                <strong>{imported.base}</strong> · {imported.entries.length}{' '}
                 модификаторов
               </p>
             )}
@@ -448,27 +488,45 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
                 Текущие гнёзда
                 <input type="number" min={0} max={socketLimit} value={sockets} onChange={event => setSockets(event.target.value)} />
               </label>}
-              <label>
-                База
-                <input readOnly={!!imported} value={imported?.base ?? base} onChange={e => setBase(e.target.value)} />
-              </label>
+              {!imported && <label>База<input value={base} onChange={e => setBase(e.target.value)}/></label>}
               <label>
                 Уровень предмета (ilvl)
-                <input type="number" min={1} max={100} value={level} onChange={e => setLevel(e.target.value)} />
+                <input type="number" min={1} max={100} value={level} onChange={e => {setLevel(e.target.value); setPickedMods([]);}} />
               </label>
               <label>
                 Редкость и слоты
-                <select value={kind} onChange={e => setKind(e.target.value)}>
+                <select value={kind} onChange={e => {setKind(e.target.value); setPickedMods([]);}}>
                   <option value="normal">Обычная база (Normal · 0 модов)</option>
                   <option value="magic">Магическая экипировка · 1 + 1</option>
                   <option value="rare">Редкая экипировка · 3 + 3</option>
-                  <option value="magic-jewel">Магический самоцвет · 1 + 1</option>
-                  <option value="jewel">Редкий самоцвет · 2 + 2</option>
+                  {!isCatalogPool && <option value="magic-jewel">Магический самоцвет · 1 + 1</option>}
+                  {!isCatalogPool && <option value="jewel">Редкий самоцвет · 2 + 2</option>}
                 </select>
               </label>
             </div>
 
-            {kind !== 'normal' && (
+            {kind !== 'normal' && isCatalogPool && <div className="craft-mod-picker">
+              <label>Стартовые моды <input placeholder="Найти мод · Life, Cold Resistance…" value={modSearch} onChange={e => setModSearch(e.target.value)}/></label>
+              <div className="actions">{pickedMods.map(mod => <button key={mod.group} type="button"
+                onClick={() => setPickedMods(previous => previous.filter(entry => entry !== mod))}>{mod.name} ×</button>)}</div>
+              <div className="craft-affix-columns">
+                {(['prefix','suffix'] as const).map(side => {
+                  const picked = pickedMods.filter(mod => mod.side === side).length;
+                  const limit = kind.startsWith('magic') ? 1 : kind.endsWith('jewel') ? 2 : 3;
+                  const entries = (imported?.entries ?? []).filter(entry => entry.side === side && (entry.minLevel ?? 1) <= Number(level) &&
+                    entry.name.toLowerCase().includes(modSearch.trim().toLowerCase())).sort((a,b) => (b.minLevel ?? 0) - (a.minLevel ?? 0));
+                  return <div key={side}>
+                    <h3>{side === 'prefix' ? 'Префиксы' : 'Суффиксы'} <small>{picked} / {limit}</small></h3>
+                    <div className="craft-mod-options">{entries.map((entry, index) => <button
+                      type="button" key={entry.group + ':' + index} aria-pressed={pickedMods.includes(entry)}
+                      disabled={picked >= limit && !pickedMods.some(mod => mod.group === entry.group)}
+                      onClick={() => toggleStartingMod(entry)}>{entry.name}<small>ilvl {entry.minLevel}</small></button>)}</div>
+                    {!entries.length && <small>Подходящих модов нет</small>}
+                  </div>;
+                })}
+              </div>
+            </div>}
+            {kind !== 'normal' && !isCatalogPool && (
               <label>
                 Стартовые модификаторы · сторона | группа | название | minLevel | lock
                 <textarea
@@ -493,7 +551,7 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
             )}
 
             <details>
-              <summary>Формат файла пула (exile-desk-craft-pool-v1)</summary>
+              <summary>Формат своего пула JSON</summary>
               <pre>
                 {JSON.stringify(
                   {
@@ -515,7 +573,7 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
               type="button"
               onClick={create}
             >
-              Создать виртуальный предмет
+              Начать тренировку
             </button>
           </details>
 
@@ -523,10 +581,8 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
             <div className="craft-workspace">
               <div className="sectionhead">
                 <div>
-                  <h2>
-                    {step.item.name} ·{' '}
-                    {step.item.rarity === 'normal' ? 'Обычный' : step.item.rarity === 'magic' ? 'Магический' : 'Редкий'}
-                    {step.item.corrupted ? ' · Осквернён' : ''}
+                  <h2 className={'craft-item-title rarity-' + step.item.rarity}>
+                    <CurrencyIcon id={step.item.name} size={52}/> {step.item.name}
                   </h2>
                   <small>
                     {step.item.level !== undefined ? `ilvl ${step.item.level}` : 'ilvl не указан'}
@@ -555,33 +611,18 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
               {costHistory.length > 0 && <p>Расход до этого шага · {fmtNum(recordedCost, 3)} Divine учтено
                 {unknownCosts > 0 ? ` · шагов без цены: ${unknownCosts}` : ''}</p>}
 
-              {step.item.mods.length === 0 ? (
-                <p>На предмете пока нет модификаторов. Примени Transmutation, Alchemy или Essence.</p>
-              ) : (
-                <table className="item-differences">
-                  <thead>
-                    <tr>
-                      <th>Сторона</th>
-                      <th>Модификатор</th>
-                      <th>Группа</th>
-                      <th>Мин. ilvl</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {step.item.mods.map((mod, index) => (
-                      <tr key={index}>
-                        <td>{mod.side === 'prefix' ? 'Префикс' : 'Суффикс'}</td>
-                        <td>
-                          {mod.name}
-                          {mod.protected ? ' · защищён' : ''}
-                        </td>
-                        <td>{mod.group}</td>
-                        <td>{mod.minLevel ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
+              <div className="craft-affix-columns">
+                {(['prefix','suffix'] as const).map(side => {
+                  const affixes = step.item.mods.filter(mod => mod.side === side);
+                  return <div key={side} className="craft-affix-panel">
+                    <h3>{side === 'prefix' ? 'Префиксы' : 'Суффиксы'} <small>{affixes.length} / {step.item.limit}</small></h3>
+                    {affixes.map(mod => <p key={mod.group}>{mod.name}{mod.protected && <small> · защищён</small>}</p>)}
+                    {!affixes.length && <small>{step.item.limit ? 'Свободно' : 'Обычная база'}</small>}
+                  </div>;
+                })}
+              </div>
+              {step.item.rarity === 'normal' && <p>Выбери сферу превращения или алхимии, чтобы добавить первые моды.</p>}
+              {project.poolInfo?.source === catalogSource && <small>Тренировочная модель. Реальные веса выпадения не подтверждены.</small>}
 
               <div className="orb-bench" role="radiogroup" aria-label="Выбор валюты для крафта">
                 {(Object.entries(OPERATIONS) as Array<[Operation, string]>).map(([id, label]) => {
@@ -646,7 +687,7 @@ export function CraftSimulator({recipe, jump}: {recipe?: CraftRecipeStep; jump?:
                     <select value={activeEssence} onChange={e => setEssenceGroup(e.target.value)}>
                       {poolGroups.map(grp => (
                         <option key={grp} value={grp}>
-                          {grp}
+                          {project.pool.find(entry => entry.group === grp)?.name ?? grp}
                         </option>
                       ))}
                     </select>

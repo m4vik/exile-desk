@@ -1,3 +1,4 @@
+import {CampaignRewardHint} from './campaignRewardHint';
 import React, {useMemo, useState} from 'react';
 import {
   classifyStepKind,
@@ -33,6 +34,7 @@ import {importReference} from './reference';
 import {RouteBoard} from './routeBoard';
 import {RouteLibrary} from './routes';
 import {RunHistory} from './runHistory';
+import {CampaignLocations, previousLocationRun} from './campaignLocations';
 
 export const FULL_CAMPAIGN_STEPS: Step[] = [
   ...actOneRoute,
@@ -174,6 +176,11 @@ export function CampaignTracker({
   const completedCount = active ? run!.times.length : run?.finished ? run.steps.length : 0;
   const current = active ? run!.steps[completedCount] : sourceSteps[0];
   const nextStep = active ? run!.steps[completedCount + 1] : sourceSteps[1];
+  const locationRun = run?.steps.length ? run : history.find(entry => entry.locationTimes?.length);
+  const historyLocationIndex = locationRun?.finished ? history.findIndex(entry =>
+    entry === locationRun || (entry.build === locationRun.build && entry.elapsed === locationRun.elapsed &&
+      entry.times.length === locationRun.times.length && entry.times.every((time, index) => time === locationRun.times[index]))) : -1;
+  const previousLocations = locationRun ? previousLocationRun(locationRun, history.slice(historyLocationIndex + 1)) : undefined;
 
   const acts = useMemo(
     () => summarizeActs(sourceSteps, run?.times ?? [], best?.times),
@@ -392,7 +399,8 @@ export function CampaignTracker({
               )}
             </div>
             <h3>{current?.name || (run?.finished ? 'Кампания завершена!' : 'Выбери маршрут')}</h3>
-            <HudStepHint hint={current?.hint} />
+            <CampaignRewardHint zone={current?.zone} />
+        <HudStepHint hint={current?.hint} />
           </div>
 
           {nextStep && !run?.finished && (
@@ -450,6 +458,8 @@ export function CampaignTracker({
       </section>
 
       {/* 4. Visual One-Click Route Presets (when not running) */}
+      <CampaignLocations run={locationRun} previous={previousLocations}
+        elapsed={locationRun === run && run?.running ? elapsed : undefined}/>
       {!active && (
         <section className="preset-grid-section">
           <div className="sectionhead">

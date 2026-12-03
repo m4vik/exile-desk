@@ -1,5 +1,6 @@
 import {clock,type Run} from './native';
 import {exportReference,sameRoute,segments} from './reference';
+import {CampaignLocations, previousLocationRun} from './campaignLocations';
 
 function time(ms:number){return clock(ms)+'.'+String(Math.floor(ms/10)%100).padStart(2,'0')}
 export function RunHistory({history,reference,onPractice}:{history:Run[];reference:Run|null;onPractice?:(run:Run,index:number)=>void}){
@@ -13,6 +14,8 @@ export function RunHistory({history,reference,onPractice}:{history:Run[];referen
    <p>{external?'Сравнение с импортированным эталоном':previous?'Сравнение с лучшей предыдущей попыткой':'Первая попытка на этом маршруте'}</p>
    <table><thead><tr><th>Этап</th><th>Сегмент</th><th>Общее время</th><th>Разница сегмента</th><th></th></tr></thead><tbody>
    {segments(run.times,target?.times).map((s,i)=><tr key={i}><td>{run.steps[i].name}</td><td>{time(s.duration)}</td><td>{time(s.end)}</td><td>{s.delta===null?'—':(s.delta<0?'−':'+')+time(Math.abs(s.delta))}</td><td><button disabled={!onPractice} onClick={()=>onPractice?.(run,i)}>Тренировать</button></td></tr>)}
-   </tbody></table><button onClick={()=>exportReference(run)}>Экспорт сплитов</button></details>
+   </tbody></table>
+   {!!run.locationTimes?.length && <CampaignLocations run={run} previous={previousLocationRun(run, history.slice(index + 1))}/>}
+   <button onClick={()=>exportReference(run)}>Экспорт сплитов</button></details>
  })}</section>
 }

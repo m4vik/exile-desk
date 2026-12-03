@@ -1,5 +1,5 @@
 import zones from './campaignZones.json' with {type: 'json'};
-import {zoneMatches} from './campaignZoneMatch';
+import {zoneMatches} from './campaignZoneMatch.ts';
 
 export type CampaignStep = {name: string; zone: string; hint: string};
 

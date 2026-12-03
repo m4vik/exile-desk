@@ -1,7 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Archive} from './store.ts';
-import {divineQuote,flip,flipConversion,type Pair} from '../shared/market.ts';
+import {affordableFlipQuantity,comparableFlipAmount,divineQuote,flip,flipConversion,type Pair} from '../shared/market.ts';
+
+test('Сценарии сравниваются в общей валюте, только если известен курс',()=>{
+ assert.equal(comparableFlipAmount(2,'Divine Orb','Exalted Orb',150),300);
+ assert.equal(comparableFlipAmount(-300,'Exalted Orb','Divine Orb',150),-2);
+ assert.equal(comparableFlipAmount(20,'Exalted Orb','Exalted Orb',undefined),20);
+ assert.equal(comparableFlipAmount(20,'Exalted Orb','Divine Orb',undefined),null);
+ assert.equal(comparableFlipAmount(20,'Chaos Orb','Exalted Orb',150),null);
+});
+
+test('Прибыль проданной части учитывает её себестоимость и отличается от денежного баланса',()=>{
+ const result=flip(8,10,100,20,5,35)!;
+ assert.ok(Math.abs((result.profitOnFilled ?? 0)-63)<1e-10);
+ assert.equal(result.cashAfterSale,-470);
+ assert.equal(flip(8,10,100,20,5,null)?.profitOnFilled,null);
+ assert.equal(flip(8,10,100,20,5,0)?.profitOnFilled,0);
+});
 test('Архив сохраняет направление, лигу и пропущенные часы',()=>{
  const a=new Archive(':memory:');const fixture={next_change_id:7200,markets:[{league:'A',market_pair:['X','Y'],volume_traded:{X:2,Y:10}},{league:'B',market_pair:['X','Y'],volume_traded:{X:4,Y:12}}]};
  a.ingest(3600,fixture,7777);a.ingest(3600,fixture,8888);
@@ -15,6 +31,31 @@ test('Флип — расходы, стресс, нулевой и неизве�
  const r=flip(8,10,100,20,10,35)!;
  assert.equal(r.net,180);assert.equal(r.breakEven,8.2);assert.equal(r.stress,80);assert.equal(r.remaining,65);
  assert.equal(flip(8,10,100,0,100,0)?.remaining,100);assert.equal(flip(8,10,100,0,100,null)?.remaining,null);assert.equal(flip(8,10,0,20,10,35),null);
+});
+
+test('Ограниченный спрос сохраняет остаток и показывает фактический отток в валюте продажи',()=>{
+ const partial=flip(200,4,10,500,25,4,0.01)!;
+ assert.equal(partial.capital,2500);
+ assert.equal(partial.roi,0.6);
+ assert.equal(partial.net,15);
+ assert.equal(partial.filled,4);
+ assert.equal(partial.remaining,6);
+ assert.equal(partial.cashAfterSale,-9);
+ assert.equal(flip(8,10,100,20,10,0)?.cashAfterSale,-820);
+ assert.equal(flip(8,10,100,20,10,null)?.cashAfterSale,null);
+ assert.equal(flip(8,10,100,20,10,1000)?.cashAfterSale,180);
+ assert.equal(flip(8,10,1.5,20,10,null),null);
+ assert.equal(flip(8,10,2,20,10,1.5),null);
+});
+
+test('Лимит закупки учитывает фиксированные расходы, целые лоты и точные десятичные границы',()=>{
+ assert.equal(affordableFlipQuantity(8,20,101),10);
+ assert.equal(affordableFlipQuantity(8,20,20),0);
+ assert.equal(affordableFlipQuantity(2,0,1.99),0);
+ assert.equal(affordableFlipQuantity(0.1,0,0.3),3);
+ assert.equal(affordableFlipQuantity(0.1,0.2,0.3),1);
+ assert.equal(affordableFlipQuantity(Number.MAX_VALUE,0,Number.MAX_VALUE),1);
+ assert.equal(affordableFlipQuantity(0,0,100),null);
 });
 test('Четыре режима флипа считают закупку, расходы и стресс в валюте продажи',()=>{
  const divine='Divine Orb',exalted='Exalted Orb';

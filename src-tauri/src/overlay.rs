@@ -39,6 +39,17 @@ fn restore_focus(handle: isize) {
 #[cfg(not(windows))]
 fn restore_focus(_: isize) {}
 
+pub fn hide_overlay(window: &WebviewWindow) -> Result<isize, String> {
+    let focused = window.is_focused().map_err(err)?;
+    window.hide().map_err(err)?;
+    let previous = RETURN_FOCUS.swap(0, Ordering::Relaxed);
+    if focused {
+        restore_focus(previous);
+    }
+    window.emit("overlay-layout", "hide").map_err(err)?;
+    Ok(if focused { previous } else { 0 })
+}
+
 fn place(window: &WebviewWindow, mode: &str, point: Option<(f64, f64)>) -> Result<(), String> {
     let monitor = match point {
         Some((x, y)) => window.monitor_from_point(x, y).map_err(err)?,
@@ -51,6 +62,7 @@ fn place(window: &WebviewWindow, mode: &str, point: Option<(f64, f64)>) -> Resul
     let (width, height) = match mode {
         "expand" => (1160.0, 780.0),
         "price" => (490.0, 540.0),
+        value if value.starts_with("regex-") => (440.0, 470.0),
         _ => (392.0, 352.0),
     };
     let size = PhysicalSize::new(
@@ -73,14 +85,7 @@ pub fn open_overlay(app: AppHandle, mode: String) -> Result<(), String> {
         .ok_or("Игровой оверлей недоступен")?;
     let visible = window.is_visible().map_err(err)?;
     if mode == "hide" || (mode == "toggle" && visible && window.is_focused().map_err(err)?) {
-        let focused = window.is_focused().map_err(err)?;
-        window.hide().map_err(err)?;
-        window.emit("overlay-layout", "hide").map_err(err)?;
-        let previous = RETURN_FOCUS.swap(0, Ordering::Relaxed);
-        if focused {
-            restore_focus(previous);
-        }
-        return Ok(());
+        return hide_overlay(&window).map(|_| ());
     }
 
     let bring_forward = !visible || !window.is_focused().map_err(err)?;
@@ -92,7 +97,9 @@ pub fn open_overlay(app: AppHandle, mode: String) -> Result<(), String> {
         None
     };
     let layout = match mode.as_str() {
-        "expand" | "price" => mode.as_str(),
+        custom if custom.starts_with("regex-custom:") => custom,
+        "expand" | "price" | "regex-menu" | "regex-category-1" | "regex-category-2"
+        | "regex-category-3" => mode.as_str(),
         _ => "compact",
     };
     place(&window, layout, point)?;

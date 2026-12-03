@@ -1,61 +1,131 @@
-import React,{useEffect,useState} from 'react';
-import {emotionName,instillingShopping} from '../shared/instilling';
+import React, {useEffect, useMemo, useState} from 'react';
+import {emotionName, instillingShopping} from '../shared/instilling';
 import type {Holding} from '../shared/stash';
+import {CurrencyIcon} from './currencyArt';
 import {loadMaterialMarket} from './materialMarket';
 import {read} from './native';
 import recipes from './instillingRecipes.json';
 
-const format=(n:number)=>n.toLocaleString('ru',{maximumFractionDigits:6});
+type Recipe = typeof recipes[number];
+const format = (n: number) => n.toLocaleString('ru', {maximumFractionDigits: 5});
+const starterNames = ['Heavy Buffer', 'Acceleration', 'Conservative Casting', 'Piercing Shot',
+  'Fortified Aegis', 'Breath of Ice', 'Endurance', 'Meat Recycling'];
+const groups = [
+  {name: 'Подборка', match: (recipe: Recipe) => starterNames.includes(recipe.name)},
+  {name: 'Защита', match: (recipe: Recipe) => /life|energy shield|resistance|armour|evasion|deflect/i.test(recipe.stats.join(' '))},
+  {name: 'Атаки', match: (recipe: Recipe) => /attack|projectile|melee|bow/i.test(recipe.stats.join(' '))},
+  {name: 'Заклинания', match: (recipe: Recipe) => /spell|casting|cast speed|mana/i.test(recipe.stats.join(' '))},
+  {name: 'Приспешники', match: (recipe: Recipe) => /minion/i.test(recipe.stats.join(' '))},
+  {name: 'Все', match: () => true},
+];
 
-export function Instilling({host,token}:{host:string;token:string}){
- const [search,setSearch]=useState('');
- const [selected,setSelected]=useState<typeof recipes[number]>();
- const [stash,setStash]=useState<Holding[]>([]);
- const [league,setLeague]=useState('');
- const [request,setRequest]=useState(0);
- const [status,setStatus]=useState('');
- const [snapshot,setSnapshot]=useState<Awaited<ReturnType<typeof loadMaterialMarket>>>();
- useEffect(()=>{
-  let active=true;
-  void read('league','Standard').then(async league=>{
-   const items=await read<Holding[]>('stash-divine:'+league,[]);
-   if(active){setLeague(league);setStash(items)}
-  }).catch(e=>{if(active)setStatus(String(e))});
-  return ()=>{active=false};
- },[]);
- useEffect(()=>{
-  if(!request)return;
-  const controller=new AbortController();
-  setSnapshot(undefined);setStatus('Загрузка цен…');
-  void loadMaterialMarket(host,token,'Delirium',controller.signal).then(data=>{
-   if(!controller.signal.aborted){
-    if(data.source.league!==league){setStatus('Лига изменилась. Открой раздел заново.');return}
-    setSnapshot(data);setStatus('');
-   }
-  },e=>{if(!controller.signal.aborted)setStatus(String(e))});
-  return ()=>controller.abort();
- },[host,token,request,league]);
+function NotableArt({recipe, size = 34}: {recipe: Recipe; size?: number}) {
+  const spriteSize = {width: 1029, height: 1508};
+  if (!recipe.frame) return <CurrencyIcon id="Solar Amulet" size={size}/>;
+  const [x, y, width, height] = recipe.frame;
+  return <span className="currency-icon notable-art" aria-hidden="true" style={{
+    width: size, height: size,
+    backgroundImage: 'url(/catalog/passives.webp)',
+    backgroundSize: (spriteSize.width / width * 100) + '% ' + (spriteSize.height / height * 100) + '%',
+    backgroundPosition: (x / (spriteSize.width - width) * 100) + '% ' + (y / (spriteSize.height - height) * 100) + '%',
+  }}/>;
+}
 
- const query=search.trim().toLowerCase();
- const matches=query?recipes.filter(recipe=>recipe.name.toLowerCase().includes(query)):[];
- const estimate=selected&&instillingShopping(selected.recipe,stash,snapshot?.quotes??[]);
- return <section>
-  <h2>Instilling амулета</h2>
-  <p>Рецепты из экспорта дерева GGG от 4 сентября 2026. Остатки берутся из личного сундука лиги {league||'…'} по английскому названию материала.</p>
-  <label>Английское имя пассивки<input value={search} onChange={e=>{setSearch(e.target.value);setSelected(undefined)}} placeholder="Self Immolation"/></label>
-  {query&&<select aria-label="Пассивка" value={selected?.id??''} onChange={e=>setSelected(matches.find(r=>r.id===e.target.value))}>
-   <option value="">{matches.length?'Найдено: '+matches.length:'Совпадений нет'}</option>
-   {matches.map(r=><option key={r.id} value={r.id}>{r.name}{matches.some(other=>other.name===r.name&&other.id!==r.id)?' · '+r.id:''}</option>)}
-  </select>}
-  {selected&&estimate&&<>
-   <p>{selected.recipe.map(emotionName).join(' + ')}</p>
-   <button disabled={!league} onClick={()=>setRequest(n=>n+1)}>Загрузить цены Liquid Emotions</button>
-   {snapshot&&<p>poe.ninja · {snapshot.source.league} · {new Date(snapshot.source.received).toLocaleString('ru')}{snapshot.source.stale?' · архивная сводка':''}</p>}
-   <table className="item-differences"><thead><tr><th>Материал</th><th>Нужно</th><th>В сундуке</th><th>Докупить</th><th>Цена за единицу, Divine</th></tr></thead><tbody>
-    {estimate.rows.map(row=><tr key={row.name}><td>{row.name}</td><td>{row.required}</td><td>{row.owned}</td><td>{row.missing}</td><td>{row.unitPrice===undefined?'—':format(row.unitPrice)}</td></tr>)}
-   </tbody></table>
-   <p>{estimate.rows.every(r=>r.missing===0)?'Все материалы есть в сундуке.':(estimate.unpriced===0?'Стоимость закупки ':'Известная часть стоимости ')+format(estimate.total)+' Divine'+(estimate.unpriced?' · без цены: '+estimate.unpriced:'')}</p>
-  </>}
-  {status&&<p role="status">{status}</p>}
- </section>;
+export function Instilling({host, token}: {host: string; token: string}) {
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState(0);
+  const [limit, setLimit] = useState(16);
+  const [selected, setSelected] = useState<Recipe>(() => recipes.find(r => r.name === starterNames[0]) ?? recipes[0]);
+  const [stash, setStash] = useState<Holding[]>([]);
+  const [league, setLeague] = useState('');
+  const [request, setRequest] = useState(0);
+  const [status, setStatus] = useState('');
+  const [notice, setNotice] = useState('');
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof loadMaterialMarket>>>();
+
+  useEffect(() => {
+    let active = true;
+    void read('league', 'Standard').then(async current => {
+      const items = await read<Holding[]>('stash-divine:' + current, []);
+      if (active) {setLeague(current); setStash(items);}
+    }).catch(() => {if (active) setStatus('Сундук лиги недоступен. Рецепты можно использовать без него.');});
+    return () => {active = false;};
+  }, []);
+
+  useEffect(() => {
+    if (!league) return;
+    const controller = new AbortController();
+    const timeout = AbortSignal.timeout(10000);
+    setSnapshot(undefined);
+    setStatus('Загружаю цены…');
+    void loadMaterialMarket(host, token, 'Delirium', AbortSignal.any([controller.signal, timeout])).then(data => {
+      if (controller.signal.aborted) return;
+      if (data.source.league !== league) {setStatus('Лига изменилась. Открой раздел заново.'); return;}
+      setSnapshot(data);
+      setStatus('');
+    }, () => {if (!controller.signal.aborted) setStatus('Цены недоступны. Список материалов можно скопировать.');});
+    return () => controller.abort();
+  }, [host, token, request, league]);
+
+  const query = search.trim().toLowerCase();
+  const matches = useMemo(() => recipes.filter(recipe =>
+    (query ? [recipe.name, ...recipe.stats].join(' ').toLowerCase().includes(query) : groups[category].match(recipe))
+  ).sort((a, b) => a.name.localeCompare(b.name)), [category, query]);
+  const estimate = instillingShopping(selected.recipe, stash, snapshot?.quotes ?? []);
+  const missing = estimate.rows.filter(row => row.missing > 0);
+  async function copyList() {
+    try {
+      await navigator.clipboard.writeText(missing.map(row => row.name + ' × ' + row.missing).join('\n'));
+      setNotice('Список покупок скопирован');
+    } catch {setNotice('Буфер обмена недоступен');}
+  }
+
+  return <section className="catalog instil-workspace">
+    <div className="instil-summary">
+      <CurrencyIcon id="Solar Amulet" size={68}/>
+      <div><h2>Пассивка на амулете</h2><p>Выбери эффект. Приложение подберёт три Liquid Emotions и покажет порядок для Instilling.</p></div>
+    </div>
+    <div className="instil-layout">
+      <div className="instil-picker">
+        <label>Найти пассивку по имени или эффекту<input value={search}
+          placeholder="Например, Energy Shield" onChange={event => {setSearch(event.target.value); setLimit(16);}}/></label>
+        <div className="actions">{groups.map((group, index) => <button key={group.name}
+          aria-pressed={!query && category === index} onClick={() => {setSearch(''); setCategory(index); setLimit(16);}}>{group.name}</button>)}</div>
+        <div className="instil-results">{matches.slice(0, limit).map(recipe => <button key={recipe.id}
+          aria-pressed={selected.id === recipe.id} onClick={() => {setSelected(recipe); setNotice('');}}>
+          <NotableArt recipe={recipe}/><span><strong>{recipe.name}</strong><small>{recipe.stats[0]}</small></span>
+        </button>)}</div>
+        {matches.length > limit && <button className="more-pairs" onClick={() => setLimit(limit + 16)}>Показать ещё · {matches.length - limit}</button>}
+        {!matches.length && <p>Пассивки по этому запросу не найдены.</p>}
+      </div>
+      <article className="catalog-item instil-recipe">
+        <div className="instil-summary"><NotableArt key={selected.id} recipe={selected} size={52}/><div>
+          <h3>{selected.name}</h3>
+          {selected.stats.map(stat => <small className="instil-stat" key={stat}>{stat}</small>)}
+        </div></div>
+        <h4>Порядок в окне Instilling</h4>
+        <ol className="instil-slots">{selected.recipe.map((id, index) => <li key={index}>
+          <span className="instil-slot-index">{index + 1}</span><CurrencyIcon id={emotionName(id)} size={49}/>
+          <strong>{emotionName(id)}</strong>
+        </li>)}</ol>
+        <div className="instil-shopping">
+          <h4>Что докупить {league && <small> · {league}</small>}</h4>
+          {estimate.rows.map(row => <div key={row.name}>
+            <span><CurrencyIcon id={row.name} size={27}/> {row.name}</span>
+            <strong>{row.missing ? '×' + row.missing : 'Есть'}</strong>
+            <small>{row.unitPrice === undefined ? '—' : format(row.unitPrice) + ' Divine / шт.'}</small>
+          </div>)}
+        </div>
+        {!missing.length ? <p>Все материалы есть в сундуке.</p> :
+          snapshot && <p>{estimate.unpriced === 0 ? 'К закупке' : 'Известная стоимость'} <strong>{format(estimate.total)} Divine</strong>
+            {estimate.unpriced > 0 && <small> · без цены: {estimate.unpriced}</small>}</p>}
+        <div className="actions">
+          <button className="primary" disabled={!missing.length} onClick={() => void copyList()}>Копировать список покупок</button>
+          <button disabled={!league || status === 'Загружаю цены…'} onClick={() => setRequest(n => n + 1)}>Обновить цены</button>
+        </div>
+        {snapshot && <small>poe.ninja · {new Date(snapshot.source.received).toLocaleString('ru')}{snapshot.source.stale ? ' · архив' : ''}</small>}
+        {(status || notice) && <p role="status">{notice || status}</p>}
+      </article>
+    </div>
+  </section>;
 }

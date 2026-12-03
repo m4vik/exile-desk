@@ -1,3 +1,4 @@
+import {CampaignRewardHint} from './campaignRewardHint';
 import React, {useState} from 'react';
 import {classifyStepKind, detectStepAct, ACT_META} from '../shared/campaignTracker';
 import {displayZone} from './actOneRoute';
@@ -88,7 +89,8 @@ export function FloatingHudPreview({
         <strong>{current?.name || (run?.finished ? 'Финиш!' : 'Ожидание входа в зону')}</strong>
       </div>
 
-      <HudStepHint hint={current?.hint} />
+      <CampaignRewardHint zone={zone || current?.zone} />
+        <HudStepHint hint={current?.hint} />
 
       {nextStep && !run?.finished && (
         <div className="hud-next-line">

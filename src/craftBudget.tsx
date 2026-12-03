@@ -1,86 +1,117 @@
-import React,{useEffect,useState} from 'react';
-import {stashValue,type Holding} from '../shared/stash';
-import type {QuoteSource,MaterialQuote} from '../shared/materialPrices';
-import {loadMaterialMarket,materialCategories,type MaterialCategory} from './materialMarket';
+import React, {useEffect, useState} from 'react';
+import {stashValue, type Holding} from '../shared/stash';
+import type {MaterialQuote, QuoteSource} from '../shared/materialPrices';
+import {CurrencyIcon} from './currencyArt';
+import {loadMaterialMarket, type MaterialCategory} from './materialMarket';
 
-export type BudgetRow=Holding & {quote?:QuoteSource};
+export type BudgetRow = Holding & {quote?: QuoteSource};
+const common = ['Orb of Transmutation', 'Orb of Augmentation', 'Regal Orb', 'Exalted Orb', 'Chaos Orb',
+  'Orb of Annulment', 'Greater Essence of Abrasion', 'Greater Essence of Opulence',
+  'Perfect Exalted Orb', 'Omen of Greater Exaltation', 'Omen of Whittling', 'Vaal Orb', "Artificer's Orb"];
+const priceCategories: MaterialCategory[] = ['Currency', 'Essences', 'Ritual', 'Breach'];
+const format = (value: number) => value.toLocaleString('ru', {maximumFractionDigits: 5});
+const key = (value: string) => value.trim().replace(/’/g, "'").toLowerCase();
 
-export function CraftBudget({rows,onChange,host,token}:{rows:BudgetRow[];onChange:(rows:BudgetRow[])=>void;host:string;token:string}){
- const [name,setName]=useState('');
- const [quantity,setQuantity]=useState('1');
- const [price,setPrice]=useState('');
- const [editing,setEditing]=useState<string>();
- const [error,setError]=useState('');
- const [category,setCategory]=useState<MaterialCategory>('Currency');
- const [quotes,setQuotes]=useState<MaterialQuote[]>([]);
- const [source,setSource]=useState<QuoteSource>();
- const [usedQuote,setUsedQuote]=useState<QuoteSource>();
- const [marketStatus,setMarketStatus]=useState('');
- const [request,setRequest]=useState(0);
- const {total,missing}=stashValue(rows);
- const format=(value:number)=>value.toLocaleString('ru',{maximumFractionDigits:6});
+export function CraftBudget({rows, onChange, host, token, title}: {
+  rows: BudgetRow[]; onChange: (rows: BudgetRow[]) => void; host: string; token: string; title?: string;
+}) {
+  const [search, setSearch] = useState('');
+  const [quotes, setQuotes] = useState<MaterialQuote[]>([]);
+  const [marketStatus, setMarketStatus] = useState('');
+  const [request, setRequest] = useState(0);
+  const [manualName, setManualName] = useState('');
+  const [manualCost, setManualCost] = useState('');
+  const [notice, setNotice] = useState('');
 
- useEffect(()=>{
-  if(!request)return;
-  const controller=new AbortController();
-  setMarketStatus('Загрузка цен…');setQuotes([]);setSource(undefined);
-  void (async()=>{
-   const {quotes,source}=await loadMaterialMarket(host,token,category,controller.signal);
-   if(controller.signal.aborted)return;
-   setQuotes(quotes);setSource(source);setMarketStatus('');
-  })().catch(e=>{if(!controller.signal.aborted)setMarketStatus(String(e))});
-  return ()=>controller.abort();
- },[request,category,host,token]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    setMarketStatus('Загружаю цены…');
+    void Promise.allSettled(priceCategories.map(category => loadMaterialMarket(host, token, category, signal))).then(results => {
+      if (controller.signal.aborted) return;
+      const available = results.flatMap(result => result.status === 'fulfilled' ? result.value.quotes : []);
+      setQuotes(available);
+      setMarketStatus(available.length ? '' : 'Цены недоступны. Список покупок можно собрать без них.');
+    });
+    return () => controller.abort();
+  }, [request, host, token]);
 
- function clear(){
-  setName('');setQuantity('1');setPrice('');setEditing(undefined);setUsedQuote(undefined);setError('');
- }
- function submit(event:React.FormEvent){
-  event.preventDefault();
-  const count=Number(quantity);
-  const cost=price.trim()?Number(price.replace(',','.')):null;
-  if(!name.trim()||!Number.isSafeInteger(count)||count<1||
-    (cost!==null&&(!Number.isFinite(cost*count)||cost<0))){
-   setError('Укажи название, целое количество и цену от нуля или оставь цену пустой.');return;
+  const prices = new Map(quotes.map(quote => [key(quote.name), quote.price]));
+  const pricedRows = rows.map(row => ({...row, price: row.price ?? prices.get(key(row.name)) ?? null}));
+  const {total, missing} = stashValue(pricedRows);
+  const query = key(search);
+  const choices = [...new Set([...common, ...quotes.map(quote => quote.name)])]
+    .filter(name => !query || key(name).includes(query)).slice(0, query ? 16 : common.length);
+
+  function add(name: string, price: number | null = null) {
+    const existing = rows.find(row => key(row.name) === key(name));
+    if (existing) {
+      if (!Number.isSafeInteger(existing.quantity + 1)) return;
+      onChange(rows.map(row => row.id === existing.id ? {...row, quantity: row.quantity + 1, price: price ?? row.price} : row));
+    } else {
+      onChange([...rows, {id: crypto.randomUUID(), name, quantity: 1, price}]);
+    }
+    setNotice('');
   }
-  const row={id:editing??crypto.randomUUID(),name:name.trim(),quantity:count,price:cost,quote:usedQuote};
-  const next=editing?rows.map(item=>item.id===editing?row:item):[...rows,row];
-  if(!Number.isFinite(stashValue(next).total)){setError('Сумма слишком велика.');return}
-  onChange(next);clear();
- }
 
- return <section>
-  <h2>Смета крафта</h2>
-  <p>Известная стоимость <strong>{format(total)} Divine</strong>{missing.length>0&&' · без цены: '+missing.length}</p>
-  {rows.map(row=><div className="checkrow" key={row.id}>
-   <p>{row.name} × {row.quantity} · {row.price===null?'Цена неизвестна':format(row.quantity*row.price)+' Divine'}{row.quote&&<><br/><small>poe.ninja · {row.quote.league} · {new Date(row.quote.received).toLocaleString('ru')}{row.quote.stale?' · архивная сводка':''}</small></>}</p>
-   <div>
-    <button onClick={()=>{setEditing(row.id);setName(row.name);setQuantity(String(row.quantity));setPrice(row.price===null?'':String(row.price));setUsedQuote(row.quote);setError('')}}>Изменить</button>
-    <button aria-label={'Убрать '+row.name+' из сметы'} onClick={()=>{onChange(rows.filter(item=>item.id!==row.id));if(editing===row.id)clear()}}>×</button>
-   </div>
-  </div>)}
-  <form onSubmit={submit}>
-   <div className="fields">
-    <label>Материал<input value={name} onChange={event=>{setName(event.target.value);setUsedQuote(undefined)}}/></label>
-    <label>Количество<input inputMode="numeric" value={quantity} onChange={event=>setQuantity(event.target.value)}/></label>
-    <label>Цена за единицу, Divine<input inputMode="decimal" value={price} onChange={event=>{setPrice(event.target.value);setUsedQuote(undefined)}}/></label>
-   </div>
-   <button disabled={!name.trim()}>{editing?'Применить изменения':'Добавить материал'}</button>
-   {editing&&<button type="button" onClick={clear}>Отмена</button>}
-  </form>
-  <div className="actions">
-   <select aria-label="Категория материала" value={category} onChange={event=>{setSource(undefined);setQuotes([]);setCategory(event.target.value as MaterialCategory)}}>{Object.entries(materialCategories).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>
-   <button onClick={()=>setRequest(n=>n+1)}>Загрузить цены</button>
-   {source&&<select aria-label="Материал из рыночной сводки" value="" onChange={event=>{
-    if(!event.target.value)return;
-    const quote=quotes[Number(event.target.value)];
-    setName(quote.name);setPrice(String(quote.price));setUsedQuote(source);
-   }}><option value="">Выбрать материал по цене poe.ninja</option>{quotes.map((quote,index)=>
-    <option key={index} value={index}>{quote.name} · {format(quote.price)} Divine</option>
-   )}</select>}
-  </div>
-  {source&&<p>poe.ninja · {source.league} · получено {new Date(source.received).toLocaleString('ru')}{source.stale?' · архивная сводка':''}</p>}
-  {marketStatus&&<p role="status">{marketStatus}</p>}
-  {error&&<p role="alert">{error}</p>}
- </section>
+  function adjust(row: BudgetRow, delta: number) {
+    const next = row.quantity + delta;
+    if (!Number.isSafeInteger(next)) return;
+    onChange(next > 0 ? rows.map(item => item.id === row.id ? {...item, quantity: next} : item) :
+      rows.filter(item => item.id !== row.id));
+    setNotice('');
+  }
+
+  return <section className="catalog">
+    <div className="sectionhead"><div><h2>{title ?? 'Список покупок'}</h2><small>Материалы для крафта · цены в Divine</small></div>
+      <button disabled={marketStatus === 'Загружаю цены…'} onClick={() => setRequest(n => n + 1)}>Обновить цены</button></div>
+    <div className="craft-budget-layout">
+      <div>
+        <label>Добавить расходник<input value={search} placeholder="Найти сферу, эссенцию или Omen" onChange={event => setSearch(event.target.value)}/></label>
+        <div className="craft-base-grid">{choices.map(name => <button key={name} onClick={() => add(name)} aria-label={'Добавить ' + name}>
+          <CurrencyIcon id={name} size={34}/><span><strong>{name}</strong>
+            <small>{prices.has(key(name)) ? format(prices.get(key(name))!) + ' Divine' : '＋ Добавить'}</small></span>
+        </button>)}</div>
+        {!choices.length && <small>В сводке нет подходящих материалов.</small>}
+      </div>
+      <article className="catalog-item">
+        <h3>Материалы <small>· {rows.length}</small></h3>
+        {!rows.length && <p>Выбери расходники или открой список из готового крафта.</p>}
+        {pricedRows.map(row => <div className="budget-material" key={row.id}>
+          <CurrencyIcon id={row.name} size={36}/>
+          <div><strong>{row.name}</strong><small>{row.price === null ? 'Без цены' : format(row.quantity * row.price) + ' Divine'}</small></div>
+          <div className="budget-quantity">
+            <button aria-label={'Уменьшить ' + row.name} onClick={() => adjust(row, -1)}>−</button>
+            <span>{row.quantity}</span>
+            <button aria-label={'Увеличить ' + row.name} onClick={() => adjust(row, 1)}>+</button>
+          </div>
+        </div>)}
+        {rows.length > 0 && <>
+          <p>{missing.length === rows.length ? 'Пока нет цен для этих позиций.' : <>
+            Известная стоимость <strong>{format(total)} Divine</strong>{missing.length > 0 && <small> · без цены: {missing.length}</small>}
+          </>}</p>
+          <button className="primary" onClick={() => void navigator.clipboard.writeText(rows.map(row => row.name + ' × ' + row.quantity).join('\n'))
+            .then(() => setNotice('Список скопирован')).catch(() => setNotice('Буфер обмена недоступен'))}>Копировать список</button>
+        </>}
+        {(marketStatus || notice) && <p role="status">{notice || marketStatus}</p>}
+      </article>
+    </div>
+    <details className="craft-advanced">
+      <summary>Добавить свою позицию и цену</summary>
+      <form className="actions" onSubmit={event => {
+        event.preventDefault();
+        const value = manualCost.trim() ? Number(manualCost.replace(',', '.')) : null;
+        if (!manualName.trim() || (value !== null && (!Number.isFinite(value) || value < 0))) {
+          setNotice('Укажи название и цену от нуля или оставь цену пустой.');
+          return;
+        }
+        add(manualName.trim(), value);
+        setManualName(''); setManualCost('');
+      }}>
+        <label>Название<input value={manualName} onChange={event => setManualName(event.target.value)}/></label>
+        <label>Цена в Divine<input value={manualCost} inputMode="decimal" onChange={event => setManualCost(event.target.value)}/></label>
+        <button disabled={!manualName.trim()}>Добавить</button>
+      </form>
+    </details>
+  </section>;
 }
