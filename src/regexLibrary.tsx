@@ -282,7 +282,7 @@ export function RegexSettings({library, update, bindings, onBindings, compact = 
   const menuKey = bindings['regex-menu']?.key;
   const body = <div className="rx-keys">
     <ol className="rx-how">
-      <li><b>Открой поиск в игре</b><small>Ctrl+F в сундуке, у торговца или в окне атласа</small></li>
+      <li><b>Открой сундук или окно с поиском</b><small>Выбор regex открывает поиск и заменяет предыдущий запрос</small></li>
       <li><b>Нажми клавишу</b><small>Появится меню regex или строка вставится сразу</small></li>
       <li><b>Выбери строку</b><small>Exile Desk вставит её в поле поиска сам</small></li>
     </ol>
@@ -466,6 +466,10 @@ export function RegexMenu({library, update, command, onClose, onEdit}: {
       if (next < 0) search.current?.focus();
       else options[Math.min(next, options.length - 1)]?.focus();
     }}>
+      {browsing && entries.filter(entry => entry.favorite || entry.id === library.quickId).map(entry =>
+        <button key={entry.id} data-regex-option type="button" className="rxo-folder" disabled={selecting}
+          title={entry.query} onClick={() => void select(entry)}><strong>★ {entry.title}</strong>
+          {library.favoriteKeys?.[entry.id] && <kbd>{library.favoriteKeys[entry.id]}</kbd>}</button>)}
       {browsing && folderList.map(name=><button type="button" data-regex-option className="rxo-folder" key={name}
         onClick={()=>{initial.current=true;setCategory(name);search.current?.focus();}}>
         <CurrencyIcon id={categoryIcon(name)} size={20}/>

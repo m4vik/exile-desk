@@ -1,4 +1,4 @@
-export type Pair = {previousRate?:number|null;base:string;quote:string;rate:number;baseVolume:number;quoteVolume:number;hour:number};
+export type Pair = {previousBaseVolume?:number|null;previousQuoteVolume?:number|null;previousRate?:number|null;base:string;quote:string;rate:number;baseVolume:number;quoteVolume:number;hour:number};
 export type Point = Pair & {received:number};
 export type Market = {league:string;source:string;pairs:Pair[];points:Point[];latest:number};
 export type MarketLiquidityRow = {item: string; turnover: number; activeHours: number; priorTurnover?: number; priorUnits?: number; priorHours?: number};
@@ -145,6 +145,49 @@ export function divineQuote(pairs: readonly Pair[]) {
     }
   }
   return latest;
+}
+
+export const MOVER_MIN_UNITS = 5;
+export const MOVER_MIN_TURNOVER_EX = 20;
+
+const flipPair = (pair: Pair): Pair => ({
+  ...pair, base: pair.quote, quote: pair.base, rate: 1 / pair.rate,
+  previousRate: pair.previousRate ? 1 / pair.previousRate : null,
+  baseVolume: pair.quoteVolume, quoteVolume: pair.baseVolume,
+  previousBaseVolume: pair.previousQuoteVolume, previousQuoteVolume: pair.previousBaseVolume,
+});
+
+/**
+ * Hour-over-hour movers priced in Exalted or Divine. A single 1-unit trade per hour is not a market move:
+ * both hours need at least MOVER_MIN_UNITS items and MOVER_MIN_TURNOVER_EX of turnover, and ranking weighs
+ * the change by turnover so thin pairs cannot crowd out liquid ones.
+ */
+export function rankHourlyMovers(pairs: readonly Pair[], exaltedPerDivine: number | null, limit = 12) {
+  const tail = (id: string) => id.split('/').at(-1);
+  const isEx = (id: string) => tail(id) === 'CurrencyAddModToRare';
+  const isDiv = (id: string) => tail(id) === 'CurrencyModValues';
+  const toEx = (amount: number, currency: string) => isEx(currency) ? amount
+    : exaltedPerDivine && exaltedPerDivine > 0 ? amount * exaltedPerDivine : null;
+  const minTurnover = (currency: string) => isEx(currency) || exaltedPerDivine ? MOVER_MIN_TURNOVER_EX
+    : MOVER_MIN_TURNOVER_EX / 100;
+  return pairs.flatMap(raw => {
+    // Orient so the item is the base and Exalted/Divine is the quote (Divine priced in Exalted).
+    const quoteIsMoney = isEx(raw.quote) || isDiv(raw.quote);
+    const baseIsMoney = isEx(raw.base) || isDiv(raw.base);
+    if (!quoteIsMoney && !baseIsMoney) return [];
+    const pair = !quoteIsMoney || (isEx(raw.base) && isDiv(raw.quote)) ? flipPair(raw) : raw;
+    const {rate, previousRate, baseVolume, quoteVolume, previousBaseVolume, previousQuoteVolume} = pair;
+    if (!previousRate || previousRate <= 0 || !Number.isFinite(rate) || rate <= 0) return [];
+    if (previousBaseVolume == null || previousQuoteVolume == null) return [];
+    if (Math.min(baseVolume, previousBaseVolume) < MOVER_MIN_UNITS) return [];
+    const threshold = minTurnover(pair.quote);
+    const now = toEx(quoteVolume, pair.quote) ?? quoteVolume;
+    const before = toEx(previousQuoteVolume, pair.quote) ?? previousQuoteVolume;
+    if (Math.min(now, before) < threshold) return [];
+    const change = 100 * (rate / previousRate - 1);
+    if (!Number.isFinite(change)) return [];
+    return [{pair, change, turnover: now, score: Math.abs(change) * Math.log1p(now)}];
+  }).sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
 export function rankMarketPairs(pairs: Pair[], currency: FlipCurrency, limit = 8,

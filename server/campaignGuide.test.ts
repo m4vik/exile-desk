@@ -10,8 +10,8 @@ test('a step is played in the zone entered by the previous step', () => {
 test('Clearfell rewards land on the step walked through Clearfell, once', () => {
   const steps = [{zone: 'Clearfell'}, {zone: 'The Grelwood'}, {zone: 'Clearfell'}, {zone: 'The Red Vale'}];
   const shown = rewardsBySteps(steps).map(list => list.map(item => item.reward));
-  assert.ok(shown[1].includes('+10% к сопротивлению холоду'));
-  assert.ok(shown[1].some(text => text.includes('камень поддержки')));
+  assert.ok(shown[1].includes('+10% to Cold Resistance'));
+  assert.ok(shown[1].some(text => text.includes('Uncut Support Gem')));
   assert.deepEqual(shown[3], []);
 });
 

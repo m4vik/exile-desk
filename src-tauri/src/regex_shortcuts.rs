@@ -314,21 +314,39 @@ fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
         },
     };
     unsafe {
-        if target == 0 || GetForegroundWindow() as isize != target {
-            return Ok(());
+        const NO_FOCUS: &str = "Игра не получила фокус, regex остался в буфере: вставь его через Ctrl+V.";
+        if target == 0 {
+            return Err(NO_FOCUS.into());
         }
+        // The game handles the activation asynchronously: wait for it, retry once, then let it settle,
+        // otherwise the first keystrokes are dropped.
+        let mut focused = false;
+        for attempt in 0..50 {
+            if GetForegroundWindow() as isize == target {
+                focused = true;
+                break;
+            }
+            if attempt == 20 {
+                crate::overlay::restore_focus(target);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !focused {
+            return Err(NO_FOCUS.into());
+        }
+        thread::sleep(Duration::from_millis(80));
         let mut pid = 0;
         GetWindowThreadProcessId(target as _, &mut pid);
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if process.is_null() {
-            return Ok(());
+            return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
         }
         let mut path = [0u16; 1024];
         let mut length = path.len() as u32;
         let found = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length);
         CloseHandle(process);
         if found == 0 {
-            return Ok(());
+            return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
         }
         let path = String::from_utf16_lossy(&path[..length as usize]).to_ascii_lowercase();
         let executable = path.rsplit('\\').next().unwrap_or_default();
@@ -340,7 +358,7 @@ fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
                 || executable.starts_with("pathofexile2")
                 || path.contains("\\path of exile 2\\"))
         {
-            return Ok(());
+            return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
         }
         let modifiers = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
         let held = || {
@@ -353,7 +371,7 @@ fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
                 break;
             }
             if GetForegroundWindow() as isize != target {
-                return Ok(());
+                return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
             }
             thread::sleep(Duration::from_millis(10));
         }
@@ -361,7 +379,7 @@ fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
             || GetForegroundWindow() as isize != target
             || GetClipboardSequenceNumber() != sequence
         {
-            return Ok(());
+            return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
         }
         let input = |key, flags| {
             let mut value: INPUT = zeroed();
@@ -373,16 +391,15 @@ fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
             };
             value
         };
-        let keys = [
-            input(VK_CONTROL, 0),
-            input(0x56, 0),
-            input(0x56, KEYEVENTF_KEYUP),
-            input(VK_CONTROL, KEYEVENTF_KEYUP),
-        ];
-        if SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32)
-            != keys.len() as u32
-        {
-            return Err("Regex скопирован. Вставь его в поле поиска через Ctrl+V.".into());
+        for key in [0x46, 0x41, 0x56] { // Ctrl+F, Ctrl+A, Ctrl+V
+            if GetForegroundWindow() as isize != target || held() || GetClipboardSequenceNumber() != sequence {
+                return Err("Вставка прервана: изменился фокус, буфер или состояние клавиатуры.".into());
+            }
+            let keys = [input(VK_CONTROL, 0), input(key, 0), input(key, KEYEVENTF_KEYUP), input(VK_CONTROL, KEYEVENTF_KEYUP)];
+            if SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) != keys.len() as u32 {
+                return Err("Regex скопирован. Вставь его в поле поиска через Ctrl+V.".into());
+            }
+            if key != 0x56 { thread::sleep(Duration::from_millis(60)); }
         }
     }
     Ok(())

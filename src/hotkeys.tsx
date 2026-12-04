@@ -6,7 +6,7 @@ const actions = {
   split: 'Отметить сплит',
   toggle: 'Показать или скрыть HUD',
   edit: 'Переместить или закрепить HUD',
-  price: 'Проверить скопированный предмет',
+
   'regex-menu': 'Меню regex',
   'regex-quick': 'Вставить выбранный regex',
   'regex-category-1': 'Меню категории 1',

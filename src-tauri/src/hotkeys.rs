@@ -4,10 +4,10 @@ use std::{collections::BTreeMap,sync::Mutex};
 use tauri::{AppHandle,Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt,Shortcut,ShortcutState};
 
-const DEFAULTS:[(&str,&str);10]=[
+const DEFAULTS:[(&str,&str);9]=[
  ("dashboard","Shift+Space"),("split","Control+Shift+F9"),
  ("toggle","Control+Shift+F10"),("edit","Control+Shift+F8"),
- ("price","Control+Shift+E"),
+
  ("regex-menu","Control+Shift+R"),("regex-quick","Control+Shift+Y"),
  ("regex-category-1",""),("regex-category-2",""),("regex-category-3",""),
 ];

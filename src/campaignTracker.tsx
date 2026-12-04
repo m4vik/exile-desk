@@ -1,3 +1,4 @@
+import {ZoneObjectives} from './zoneObjectives';
 import {GuideLegend, RewardChips, TrickList, useGuideMode} from './campaignRewardHint';
 import {rewardsAt, rewardsBySteps, stepLocations, tricksAt, tricksBySteps} from '../shared/campaignGuide';
 import React, {useMemo, useState} from 'react';
@@ -42,13 +43,13 @@ import {sameRoute} from './reference';
 import {recordEndingAt, speedrunCheckedAt} from './speedrunRecords';
 import './campaign.css';
 
-export const FULL_CAMPAIGN_STEPS: Step[] = [
-  ...actOneRoute,
-  ...actTwoRoute,
-  ...actThreeRoute,
-  ...actFourRoute,
-  ...interludeRoute,
-];
+const earlyActs = [actOneRoute,actTwoRoute,actThreeRoute,actFourRoute];
+export const campaignVersions = {
+  "0.5.5": {available:true, acts:[...earlyActs,interludeRoute]},
+  "1.0-preview": {available:false, acts:[...earlyActs,actFiveSixTemplate]},
+} as const;
+export const activeCampaignVersion = "0.5.5";
+export const FULL_CAMPAIGN_STEPS: Step[] = campaignVersions[activeCampaignVersion].acts.flat();
 
 const ROUTE_PRESETS: Array<{
   id: string;
@@ -346,6 +347,7 @@ export function CampaignTracker({
               </div>}
               {!(run?.finished && !active) && <>
                 <HudStepHint hint={current?.hint} />
+                {guideMode !== 'off' && hereZone && <ZoneObjectives zone={hereZone}/>}
                 {guideMode !== 'off' && (hereRewards.length > 0 || hereTricks.length > 0) && <div className="run-here-rewards">
                   <small>{hereRewards.length ? 'Награды' : 'Скипы'} в зоне{hereZone ? ' · ' + displayZone(hereZone).replace(/ \([^)]*\)$/, '') : ''}</small>
                   <RewardChips items={hereRewards} mode={guideMode} detailed/>
@@ -506,7 +508,7 @@ export function CampaignTracker({
             {ROUTE_PRESETS.map(preset => {
               const isActivePreset = build === preset.build && steps.length === preset.steps.length;
               return (
-                <button key={preset.id} type="button" aria-pressed={isActivePreset}
+                <button key={preset.id} type="button" disabled={preset.id === "act56" && !campaignVersions["1.0-preview"].available} aria-pressed={isActivePreset}
                   className={`route-preset-card ${isActivePreset ? 'on' : ''}`} onClick={() => onGuard(() => selectPreset(preset))}>
                   <CurrencyIcon id={preset.icon} size={30} />
                   <span className="route-preset-body">

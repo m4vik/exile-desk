@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Archive} from './store.ts';
-import {affordableFlipQuantity,comparableFlipAmount,divineQuote,flip,flipConversion,type Pair} from '../shared/market.ts';
+import {affordableFlipQuantity,comparableFlipAmount,divineQuote,flip,flipConversion,rankHourlyMovers,type Pair} from '../shared/market.ts';
 
 test('Сценарии сравниваются в общей валюте, только если известен курс',()=>{
  assert.equal(comparableFlipAmount(2,'Divine Orb','Exalted Orb',150),300);
@@ -96,4 +96,33 @@ test('Карта изменений сравнивает только сосед
   const pair=archive.market('A').pairs[0];assert.equal(pair.previousRate,hour===7200?2:null);
  }
  archive.db.close();
+});
+
+test('часовая ячейка сохраняет объём единичного обмена и нормализует обратный час', () => {
+  for (const [before,after,change] of [[1,280,27900],[2,3,50]]) {
+    const archive = new Archive(':memory:');
+    try {
+      const row = (market_pair:string[],amount:number) => ({league:'Test',market_pair,volume_traded:{gem:1,ex:amount}});
+      archive.ingest(3600,{next_change_id:7200,markets:[row(['ex','gem'],before)]},7201);
+      archive.ingest(7200,{next_change_id:10800,markets:[row(['gem','ex'],after)]},10801);
+      const [pair]=archive.market('Test').pairs;
+      assert.equal(pair.previousBaseVolume,1);
+      assert.equal(pair.previousQuoteVolume,before);
+      assert.equal(100*(pair.rate/pair.previousRate!-1),change);
+    } finally {archive.db.close();}
+  }
+});
+
+test('тепловая карта не показывает единичные обмены и считает цену в Exalted', () => {
+  const ex = 'Metadata/Items/Currency/CurrencyAddModToRare';
+  const div = 'Metadata/Items/Currency/CurrencyModValues';
+  const pair = (base:string,quote:string,a:number,b:number,pa:number,pb:number):Pair =>
+    ({base,quote,hour:7200,baseVolume:a,quoteVolume:b,rate:b/a,previousBaseVolume:pa,previousQuoteVolume:pb,previousRate:pb/pa});
+  const movers = rankHourlyMovers([
+    pair('Gem',ex,1,280,1,1),            // единичная сделка: +27 900%, не показываем
+    pair('Rune','Socket',50,50,50,10),   // нет Exalted/Divine
+    pair(ex,'Orb',300,10,300,20),        // обратная пара: было 20 шт. за 300 ex, стало 10 → цена Orb 15 → 30 ex
+    pair('Essence',ex,20,60,20,40),      // 2 → 3 ex: +50%
+  ], 400);
+  assert.deepEqual(movers.map(m => [m.pair.base, Math.round(m.change)]), [['Orb',100],['Essence',50]]);
 });

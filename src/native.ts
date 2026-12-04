@@ -22,7 +22,7 @@ const DEFAULT_HOTKEYS: Record<string, {key: string; error: string | null}> = {
   split: {key: 'Control+Shift+F9', error: null},
   toggle: {key: 'Control+Shift+F10', error: null},
   edit: {key: 'Control+Shift+F8', error: null},
-  price: {key: 'Control+Shift+E', error: null},
+
   'regex-menu': {key: 'Control+Shift+R', error: null},
   'regex-quick': {key: 'Control+Shift+Y', error: null},
   'regex-category-1': {key: '', error: null},
@@ -439,6 +439,7 @@ export async function read<T>(key: string, fallback: T): Promise<T> {
 
 export async function write(key: string, value: unknown): Promise<void> {
   await call('data_set', {key, value: JSON.stringify(value)});
+  if (key === 'league' || key === 'character-level') await broadcast(key + '-changed');
 }
 
 export function clock(ms: number) {

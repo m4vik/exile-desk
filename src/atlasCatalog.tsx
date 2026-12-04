@@ -125,7 +125,7 @@ export function AtlasCatalog({onUse, initial = 'tablets', leagueOverride}: {
   const gameQuery = invalidRoll ? '' : [modQuery, ...rollQueries].filter(Boolean).join(' ');
   const overLimit = gameQuery.length > searchLimit;
   const needle = filter.trim().toLowerCase();
-  const visibleMods = mods.filter(mod => (!side || affixFor(category,mod.text)?.side===side) && mod.text.toLowerCase().includes(needle));
+  const visibleMods = mods.filter(mod => (!side || affixFor(category,mod.text)?.side===side) && [mod.text, ...mod.tags, modTheme(category,mod.text,mod.tags), category === "tablets" ? tablet : ""].join(" ").toLowerCase().includes(needle));
   const sections = themeOrder.map(theme => ({theme, rows: visibleMods.filter(mod => modTheme(category, mod.text, mod.tags) === theme)}))
     .filter(section => section.rows.length);
   const base = category === 'waystones' ? 'Waystone (Tier ' + tier + ')' : tablet;
@@ -233,7 +233,7 @@ export function AtlasCatalog({onUse, initial = 'tablets', leagueOverride}: {
 
     <Step n={category === 'relics' ? 2 : rollRows.length ? 4 : 3} title="Моды">
       <div className="rx-mod-toolbar">
-        <input aria-label="Поиск модов" placeholder="Найти мод по английскому тексту" value={filter} onChange={event => setFilter(event.target.value)}/>
+        <input aria-label="Поиск модов" placeholder="Английское название, мод или механика" value={filter} onChange={event => setFilter(event.target.value)}/>
         {category !== 'relics' && <div className="segmented" role="group" aria-label="Тип модификатора">{[['','Все'],['Prefix','Префиксы'],['Suffix','Суффиксы']].map(([value,label]) =>
           <button key={value} type="button" className="seg" aria-pressed={side===value} onClick={()=>setSide(value)}>{label}</button>)}</div>}
       </div>

@@ -14,6 +14,8 @@ import {
   marketWatchSignal,
   sameMarketCurrency,
   rankMarketPairs,
+  rankHourlyMovers,
+  MOVER_MIN_UNITS,
   type FlipCurrency,
   type Market,
   type MarketLiquidity,
@@ -25,7 +27,7 @@ import type {TradeExchange, TradePlan, TradePosition} from '../shared/tradeJourn
 import {CurrencyIcon, currencyName as name, currencyShortName} from './currencyArt';
 import {DEMO_LEAGUES, getDemoMarket, getDemoSparkline} from './demoMarket';
 import {GoldIcon} from './gameIcons';
-import {isTauri, read, write} from './native';
+import {isTauri, read, write, subscribe} from './native';
 import {TradeJournal} from './tradeJournal';
 import {FlipComparison, type FlipInputs, type FlipScenario} from './flipComparison';
 import {MarketTargetEditor, MarketTargetList} from './marketTargets';
@@ -358,9 +360,9 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           setLeagues(live.includes(current) ? live : [current, ...live]);
           return;
         }
-        setLeagues(live);
+        setLeagues(previous && !live.includes(previous) ? [previous,...live] : live);
         const defaultLeague = live.find(name => name !== 'Standard' && !/^(?:HC|Hardcore)(?:\s|$)|\(PL\d+\)$/i.test(name));
-        const nextLeague = live.includes(previous) ? previous : defaultLeague ?? live[0] ?? '';
+        const nextLeague = (previous || defaultLeague) ?? live[0] ?? '';
         setActiveLeague(nextLeague);
         if (nextLeague && nextLeague !== previous) void write('league', nextLeague).catch(() => {});
       }
@@ -467,6 +469,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
     ...ticker, base: ticker.quote, quote: ticker.base, rate: 1 / ticker.rate,
     previousRate: ticker.previousRate ? 1 / ticker.previousRate : null,
     baseVolume: ticker.quoteVolume, quoteVolume: ticker.baseVolume,
+    previousBaseVolume: ticker.previousQuoteVolume, previousQuoteVolume: ticker.previousBaseVolume,
   } : ticker;
   const p = directedTicker ?? (hasHistory ? sample : undefined);
 
@@ -593,11 +596,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
 
   const movers = useMemo(
     () =>
-      (currentSnapshot ? data?.pairs ?? [] : [])
-        .filter(item => item.previousRate && item.previousRate > 0)
-        .map(item => ({pair: item, change: 100 * (item.rate / item.previousRate! - 1)}))
-        .sort((a, b) => Math.abs(b.change) - Math.abs(a.change))
-        .slice(0, 12),
+      currentSnapshot && data ? rankHourlyMovers(data.pairs, divineQuote(data.pairs)?.rate ?? null) : [],
     [currentSnapshot, data],
   );
 
@@ -636,6 +635,18 @@ export function MarketPage({host, token}: {host: string; token: string}) {
     setFlipMode('pair');
     resetFlip();
   }
+
+  useEffect(() => {
+    if (demoMode) return;
+    let live = true;
+    const stop = subscribe("league-changed", async () => {
+      const next = await read("league", "");
+      if (live && next && next !== selectedLeague.current) {
+        setActiveLeague(next);setLeagues(rows => rows.includes(next) ? rows : [next,...rows]);resetSelectedPair();
+      }
+    });
+    return () => {live=false;void stop.then(fn=>fn());};
+  },[demoMode]);
 
   function chooseLeague(next: string) {
     if (next === league) return;
@@ -952,7 +963,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
               <div className="kpi-tile">
                 <small>Сдвиг за час</small>
                 <strong><TrendBadge pct={pairChangePct} /></strong>
-                <small>{previousRate ? `было ${fmt(previousRate)}` : 'Нет сравнения'}</small>
+                <small>{previousRate ? `было ${fmt(previousRate)}` : 'Нет данных за час'}</small>
               </div>
               <div className="kpi-tile">
                 <small>Оборот 24ч</small>
@@ -1520,7 +1531,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
           <section>
             <div className="sectionhead">
               <h2>Тепловая карта · изменение за час</h2>
-              <small>Топ пар по изменению среднего курса между соседними часами</small>
+              <small>Цены в Exalted/Divine. Пары, где за час прошло меньше {MOVER_MIN_UNITS} шт. или 20 ex оборота, не учитываются</small>
             </div>
             <div className="heatmap">
               {movers.map(({pair: mp, change}) => (
@@ -1528,7 +1539,7 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   key={pairKey(mp)}
                   type="button"
                   className={change > 0 ? 'gain' : change < 0 ? 'loss' : ''}
-                  onClick={() => openPair(mp, 'flip')}
+                  onClick={() => openPair(mp)}
                 >
                   <div className="heatmap-head">
                     <PairIcons base={mp.base} quote={mp.quote} size={24} />
@@ -1539,19 +1550,21 @@ export function MarketPage({host, token}: {host: string; token: string}) {
                   </div>
                   <span>{currencyShortName(mp.base)} / {currencyShortName(mp.quote)}</span>
                   <small className="mono">
-                    {fmt(mp.previousRate!, 2)} → {fmt(mp.rate, 2)}
+                    {fmt(mp.previousRate!, 4)} → {fmt(mp.rate, 4)} {currencyShortName(mp.quote)} за 1 {currencyShortName(mp.base)}
+                    <br/>{league} · {new Date((mp.hour-3600)*1000).toLocaleTimeString()} → {new Date(mp.hour*1000).toLocaleTimeString()}
+                    <br/>Объём {currencyShortName(mp.base)}: {mp.previousBaseVolume ?? "—"} → {mp.baseVolume}
                   </small>
                 </button>
               ))}
             </div>
-            {!movers.length && <p>Нет сопоставимых данных за два соседних часа.</p>}
+            {!movers.length && <p>Нет пар с достаточным объёмом в двух соседних часах.</p>}
           </section>
         </>
       )}
 
       {/* VIEW 4: TRADE JOURNAL */}
       {view === 'investments' && <Investments host={host} token={token} league={league} demo={demoMode}
-        availableLeagues={leagues} onLeague={chooseLeague}
+        key={league} availableLeagues={leagues}
         onFlip={(id, quote, buy, sell, period, quantity, budget) =>
           openFlipScenario(id, investmentQuotes[quote], buy, sell, period, quantity, budget)}/>}
       {view === 'gamble' && <AtlasCatalog leagueOverride={demoMode ? undefined : league}/>}

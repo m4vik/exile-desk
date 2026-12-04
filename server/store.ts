@@ -104,6 +104,7 @@ export class Archive {
   market(league:string,base?:string,quote?:string):Market {
     const latest=Number(this.db.prepare('SELECT MAX(hour) AS h FROM pairs WHERE league=?').get(league)?.h??0);
     const pairs=this.db.prepare(`SELECT p.base,p.quote,p.hour,p.a AS baseVolume,p.b AS quoteVolume,p.b/p.a AS rate,
+      COALESCE(old.a,reversed.b) AS previousBaseVolume, COALESCE(old.b,reversed.a) AS previousQuoteVolume,
       COALESCE(old.b/old.a,reversed.a/reversed.b) AS previousRate FROM pairs p
       LEFT JOIN pairs old ON old.league=p.league AND old.base=p.base AND old.quote=p.quote AND old.hour=p.hour-3600
       LEFT JOIN pairs reversed ON reversed.league=p.league AND reversed.base=p.quote AND reversed.quote=p.base AND reversed.hour=p.hour-3600

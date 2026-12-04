@@ -31,16 +31,36 @@ fn foreground() -> (isize, Option<(f64, f64)>) {
     (0, None)
 }
 
+/// Gives the foreground back to the game. Windows may refuse a plain SetForegroundWindow (foreground lock),
+/// so fall back to attaching our input queue to the current foreground thread for the duration of the call.
 #[cfg(windows)]
-fn restore_focus(handle: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
-    if handle != 0 {
-        unsafe { SetForegroundWindow(handle as _) };
+pub fn restore_focus(handle: isize) {
+    use windows_sys::Win32::{
+        System::Threading::{AttachThreadInput, GetCurrentThreadId},
+        UI::WindowsAndMessaging::{
+            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        },
+    };
+    if handle == 0 {
+        return;
+    }
+    unsafe {
+        if SetForegroundWindow(handle as _) != 0 && GetForegroundWindow() as isize == handle {
+            return;
+        }
+        let current = GetCurrentThreadId();
+        let foreground = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+        let attached = foreground != 0 && foreground != current && AttachThreadInput(current, foreground, 1) != 0;
+        BringWindowToTop(handle as _);
+        SetForegroundWindow(handle as _);
+        if attached {
+            AttachThreadInput(current, foreground, 0);
+        }
     }
 }
 
 #[cfg(not(windows))]
-fn restore_focus(_: isize) {}
+pub fn restore_focus(_: isize) {}
 
 pub fn hide_overlay(window: &WebviewWindow) -> Result<isize, String> {
     let focused = window.is_focused().map_err(err)?;

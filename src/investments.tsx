@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {investmentDay, investmentDays, projectInvestment, rankInvestments, type InvestmentQuote, type InvestmentTimeline} from '../shared/investments';
+import {openingLiquidityTrial, investmentDay, investmentDays, projectInvestment, rankInvestments, type InvestmentQuote, type InvestmentTimeline} from '../shared/investments';
 import {CurrencyIcon, currencyName} from './currencyArt';
 
 const presets = [
@@ -19,11 +19,12 @@ const groups = [
   {label: 'Эссенции', icon: 'Greater Essence of Abrasion', filter: (id: string) => /essence/i.test(id + currencyName(id))},
 ];
 
-export function Investments({host, token, league, demo, onFlip, onLeague, availableLeagues}: {
+export function Investments({host, token, league: activeLeague, demo, onFlip, availableLeagues}: {
   host: string; token: string; league: string; demo: boolean;
   onFlip: (id: string, quote: InvestmentQuote, buy: number, sell: number, period: string, quantity?: number, budget?: number) => void;
-  onLeague: (name: string) => void; availableLeagues: string[];
+  availableLeagues: string[];
 }) {
+  const [league, onLeague] = useState(activeLeague);
   const [quote, setQuote] = useState<InvestmentQuote>('exalted');
   const [buy, setBuy] = useState(1);
   const [sell, setSell] = useState(5);
@@ -131,6 +132,14 @@ export function Investments({host, token, league, demo, onFlip, onLeague, availa
       <button disabled={busy || demo || !league} onClick={() => setRevision(value => value + 1)}>Обновить историю</button>
     </div>
     {demo ? <p>Выбери реальную лигу для сравнения исполненных обменов.</p> : <>
+      {[report,other].map(history => {
+        if (!history) return null;
+        const trial = openingLiquidityTrial(history);
+        return trial && <details key={history.league}><summary>{history.league} · проверка лидера оборота первого дня</summary>
+          <p>Выбор по обороту Д1 среди предметов с данными за 3 часа и более. Вход по средней цене Д2, выход по средней цене Д7.</p>
+          <p>{currencyName(trial.item)} · {trial.gain === null ? "Недостаточно данных" : growth(trial.gain)} · {quoteName}</p>
+          <small>Д1 {format(trial.first.price)} · Д2 {trial.buy ? format(trial.buy.price) : "—"} · Д7 {trial.sell ? format(trial.sell.price) : "—"}</small></details>;
+      })}
       <div className="investment-controls">
         <div className="actions" aria-label="История стартов лиг">
           {['Forbidden Rites', 'Runes of Aldur', 'Conquerors of Wraeclast'].filter(name => availableLeagues.includes(name)).map(name =>
@@ -222,7 +231,7 @@ export function Investments({host, token, league, demo, onFlip, onLeague, availa
                   <span title={archive ? archiveWindow(day) || undefined : undefined}>Д{day}</span><div className="investment-bar">
                     {point && <i style={{width: Math.max(1, point.price / chartMax * 100) + '%'}}/>}
                   </div><strong>{point ? format(point.price) : '—'}</strong>
-                  <small>{point ? point.hours + ' ч' : '—'}</small>
+                  <small>{point ? point.hours + ' ч · ' + format(point.turnover,1) + ' ' + quoteName : '—'}</small>
                 </div>;
               })}
             </div>
@@ -240,7 +249,7 @@ export function Investments({host, token, league, demo, onFlip, onLeague, availa
                 <small>{plan.limitedByVolume ? 'Размер ограничен наблюдаемым объёмом. ' : ''}Расчёт по историческим средним ценам без расходов сделки.</small>
               </> : <strong>Бюджета или лимита объёма не хватает на одну штуку.</strong>}
             </div>}
-            {comparison && <button disabled={!!plan && !plan.quantity} onClick={() => onFlip(selectedRow.item, quote,
+            {comparison && <button disabled={league !== activeLeague || (!!plan && !plan.quantity)} title={league !== activeLeague ? "Расчёт сделки доступен в выбранной лиге приложения" : undefined} onClick={() => onFlip(selectedRow.item, quote,
               comparison.buy.price, comparison.sell.price,
               `${league} · ${archive ? `${archiveWindow(buy)} → ${archiveWindow(sell)}` : `Д${buy} → Д${sell}`} · Исторические цены`,
               plan?.quantity, budgetActive ? budget : undefined)}>Посчитать сценарий во флипе →</button>}

@@ -6,6 +6,11 @@ export type GuideMode = 'full' | 'speed' | 'off';
 const key = 'campaign-guide-mode';
 const event = 'campaign-guide-mode-changed';
 
+function RewardIcon({item}:{item:CampaignReward}) {
+  const gem = item.reward.match(/Uncut (Support|Skill|Spirit) Gem/);
+  return gem ? <img alt="" width="22" height="22" src={"/icons/uncut-"+gem[1]+".png"}/> : <>{kindIcons[item.kind]}</>;
+}
+
 /** Shared between the main window and the in-game HUD. */
 export function useGuideMode() {
   const [mode, setMode] = useState<GuideMode>('full');
@@ -28,7 +33,7 @@ export function RewardChips({items, mode, detailed = false}: {items: CampaignRew
   return <ul className="reward-list" data-mode={mode} data-detailed={detailed}>
     {items.map(item => <li key={item.zone + item.reward} className="reward" data-pick={item.pick} data-kind={item.kind}
       title={`${item.task}${item.note ? ' · ' + item.note : ''}`}>
-      <span className="reward-icon" aria-hidden="true">{kindIcons[item.kind]}</span>
+      <span className="reward-icon" aria-hidden="true"><RewardIcon item={item}/></span>
       <span className="reward-body">
         <span className="reward-main">
           {item.kind === 'league' && <span className="reward-tag">Механика</span>}
@@ -37,6 +42,7 @@ export function RewardChips({items, mode, detailed = false}: {items: CampaignRew
           <b>{item.reward}</b>
           {mode === 'speed' && <span className="reward-pick">{pickLabels[item.pick].short}</span>}
         </span>
+        {detailed && item.source && <a href={item.source} target="_blank" rel="noreferrer">Источник</a>}
         {detailed && <small>{item.task}{(mode === 'speed' || item.kind === 'league') && item.note ? ' — ' + item.note : ''}</small>}
       </span>
     </li>)}
@@ -52,6 +58,7 @@ export function TrickList({items, mode, detailed = false}: {items: CampaignTrick
       <span className="reward-body">
         <span className="reward-main"><b>{item.title}</b>{item.saves && <span className="trick-saves">{item.saves}</span>}</span>
         {detailed && <small>{item.how}</small>}
+        {detailed && item.source && <a href={item.source} target="_blank" rel="noreferrer">Источник</a>}
         {detailed && item.risk && <small className="trick-risk">⚠ {item.risk}</small>}
       </span>
     </li>)}
@@ -70,7 +77,7 @@ export function CampaignRewardHint({zone, detailed = false}: {zone?: string; det
   const [mode] = useGuideMode();
   if (!zone) return null;
   return <>
-    <RewardChips items={rewardsAt(zone)} mode={mode} detailed={detailed}/>
-    <TrickList items={tricksAt(zone)} mode={mode} detailed={detailed}/>
+    <RewardChips items={detailed ? rewardsAt(zone) : rewardsAt(zone).slice().sort((a,b) => Number(b.pick === "core") - Number(a.pick === "core")).slice(0,1)} mode={mode} detailed={detailed}/>
+    {detailed && <TrickList items={tricksAt(zone)} mode={mode} detailed/>}
   </>;
 }

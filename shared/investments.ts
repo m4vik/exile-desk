@@ -59,3 +59,18 @@ export function rankInvestments(rows: InvestmentRow[], buyDay: number, sellDay: 
     return [{...row, buy, sell, gain, liquidity, score, liquid: liquidity >= minTurnover}];
   }).sort((a, b) => Number(b.liquid) - Number(a.liquid) || b.score - a.score || b.gain - a.gain);
 }
+
+/** Select after day one closes, then evaluate entry on day two and exit on day seven. */
+export function openingLiquidityTrial(report: InvestmentTimeline) {
+  if (report.anchor !== "launch") return null;
+  const candidates = report.rows.flatMap(row => {
+    const first = row.points.find(p => p.day === 1);
+    return first && first.hours >= 3 ? [{row,first}] : [];
+  });
+  candidates.sort((a,b) => b.first.turnover-a.first.turnover || a.row.item.localeCompare(b.row.item));
+  const pick = candidates[0];
+  if (!pick) return null;
+  const buy=pick.row.points.find(p=>p.day===2 && p.hours>=3);
+  const sell=pick.row.points.find(p=>p.day===7 && p.hours>=3);
+  return {item:pick.row.item,first:pick.first,buy,sell,gain:buy && sell ? sell.price/buy.price-1 : null};
+}

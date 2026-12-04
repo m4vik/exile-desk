@@ -45,6 +45,7 @@ export function ReadyCrafts({onBudget}: {onBudget: (title: string, items: {name:
     <div className="ready-craft-layout">
       <article className="catalog-item craft-recipe-card">
         <div className="craft-base-art"><ItemArt name={recipe.base} size={110}/></div><h3>{recipe.base}</h3><div className="craft-recipe-name">{recipe.title}</div><small>{recipe.requirement}</small>
+        <details open><summary>Цель рецепта</summary>{recipe.base === "Solar Amulet" && <p>Implicit · +(10–15) to Spirit</p>}<ul>{recipe.steps.map((stage,i) => <li key={i}>{stage.mod}</li>)}</ul></details>
         <div className="actions">
           <button disabled={!league} onClick={() => void openBase()}>База на Trade ↗</button>
           <a href={'https://poe2db.tw/us/' + recipe.base.replaceAll(' ', '_')} target="_blank" rel="noreferrer">База и свойства ↗</a>
@@ -57,7 +58,8 @@ export function ReadyCrafts({onBudget}: {onBudget: (title: string, items: {name:
             aria-pressed={position === index} onClick={() => setPosition(index)}><ItemArt name={item.item} size={33}/><small>Шаг {index + 1}</small></button>)}</div>
         <div className="actions">{[step.item, ...(step.extra ?? [])].map(item =>
           <span key={item}><ItemArt name={item} size={30}/> {item}</span>)}</div>
-        <p>{step.text}</p><p className="craft-affix">{step.mod}</p>
+        <p>{step.text}</p><details open><summary>До операции · план</summary><p>{recipe.requirement}</p>{recipe.steps.slice(0,position).map((prior,i) => <p key={i}>{prior.mod}</p>)}</details>
+        <div className="catalog-item"><strong>После операции · целевой исход</strong><p>{recipe.base}</p>{recipe.steps.slice(0,position).map((prior,i) => <p key={i}>{prior.mod}</p>)}<p className="craft-affix">+ {step.mod}</p></div><small>Проверь результат на предмете перед следующим шагом.</small>
         <div className="actions">
           <button disabled={!position} onClick={() => setPosition(position - 1)}>← Назад</button>
           <button className="primary" disabled={position === recipe.steps.length - 1} onClick={() => setPosition(position + 1)}>Далее →</button>

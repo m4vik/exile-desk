@@ -1,3 +1,5 @@
+import {FarmStrategies} from './farmStrategies';
+import {CampaignLevel} from './campaignLevel';
 import {CampaignRewardHint} from './campaignRewardHint';
 import {stepLocations} from '../shared/campaignGuide';
 import {PobStats} from './pobStats';
@@ -53,16 +55,17 @@ const TABS = [
   {id: 'Зачарование', icon: 'Solar Amulet', desc: 'Подбор пассивки на амулет и список Liquid Emotions'},
   {id: 'Build Checker', icon: 'mirror', desc: 'Статы и сравнение билдов PoB2'},
   {id: 'Справочники', icon: 'exalted', desc: 'Классы, бонусы, руны и убежища'},
+  {id: 'Фарм', icon:'waystone', desc:'Механики, атлас и порядок фарма'},
   {id: 'Заметки', icon: 'vaal', desc: 'Заметки и чек-листы'},
 ] as const;
 
 const NAV_GROUPS: {label: string; ids: readonly string[]}[] = [
   {label: 'В игре', ids: ['Кампания', 'Библиотека', 'Лут-фильтр']},
-  {label: 'Торговля и крафт', ids: ['Рынок', 'Предметы', 'Крафт', 'Ритуал', 'Зачарование']},
+  {label: 'Торговля и крафт', ids: ['Рынок', 'Предметы', 'Крафт', 'Ритуал', 'Зачарование','Фарм']},
   {label: 'Справка', ids: ['Build Checker', 'Справочники', 'Заметки']},
 ];
 
-const WHEEL_TOOLS = [{id:'Regex',icon:'alchemy'}, {id: 'Проверка', icon: 'divine'}, ...TABS.slice(0, 8)];
+const WHEEL_TOOLS = [{id:'Regex',icon:'alchemy'}, ...TABS.slice(0, 8)];
 type RegexMenuCommand = 'regex-menu' | typeof regexCategoryCommands[number] | `regex-custom:${string}`;
 type OverlayLayout = 'compact' | 'expand' | 'price' | 'hide' | RegexMenuCommand;
 const isRegexMenu = (layout: string): layout is RegexMenuCommand =>
@@ -125,6 +128,15 @@ function App() {
   const [reference, setReference] = useState<Run | null>(null);
   const [history, setHistory] = useState<Run[]>([]);
   const [error, setError] = useState('');
+  const [league, setLeague] = useState("");
+  const [leagueOptions, setLeagueOptions] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    const load = () => read("league", "Standard").then(value => {if (live) setLeague(value);}).catch(e => setError(String(e)));
+    const listener = subscribe("league-changed", load);
+    void listener.then(load);
+    return () => {live = false; void listener.then(stop => stop());};
+  }, []);
   const [config, setConfig] = useState(false);
   const [steps, setSteps] = useState<Step[]>(FULL_CAMPAIGN_STEPS);
   const [build, setBuild] = useState(DEFAULT_CAMPAIGN_BUILD);
@@ -132,6 +144,22 @@ function App() {
   const [ready, setReady] = useState(false);
   const [host, setHost] = useState('http://127.0.0.1:4178');
   const [token, setToken] = useState('');
+  useEffect(() => {
+    if (!config) return;
+    const controller = new AbortController();
+    void read("connection", {host:"http://127.0.0.1:4178",token:""}).then(async connection => {
+      const cached = await read<string[]>("leagues:" + connection.host, []);
+      if (controller.signal.aborted) return;
+      setLeagueOptions(cached);
+      const response = await fetch(connection.host + "/v1/leagues", {signal:controller.signal,
+        headers:connection.token ? {Authorization:"Bearer " + connection.token} : {}});
+      if (response.ok) {
+        const rows: string[] = await response.json();
+        if (!controller.signal.aborted) setLeagueOptions(rows);
+      }
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [config]);
   const [bindings, setBindings] = useState<Bindings>({});
   const [wheelOpen, setWheelOpen] = useState(overlayWindow);
   const [priceRequest, setPriceRequest] = useState(0);
@@ -249,7 +277,7 @@ function App() {
   }, [wheelOpen, regexMenu]);
 
   useEffect(() => {
-    if (!isTauri() || overlayWindow || hudMode) return;
+    if (!isTauri()) return;
     const sub = subscribe<string>('regex-hotkey-error',setError);
     return () => {void sub.then(stop => stop());};
   }, []);
@@ -295,10 +323,7 @@ function App() {
         return;
       }
       if (!e.ctrlKey || !e.shiftKey) return;
-      if (e.code === 'KeyE') {
-        e.preventDefault();
-        overlayLayout('price');
-      } else if (e.code === 'F9') {
+      if (e.code === 'F9') {
         e.preventDefault();
         void call('action', {kind: 'split'});
       } else if (e.code === 'F10') {
@@ -374,7 +399,7 @@ function App() {
           <StepKindIcon kind={kind} size={17} />
           <strong>{current?.name || (run?.finished ? 'Финиш' : 'Ожидание входа в зону')}</strong>
         </div>
-        <CampaignRewardHint zone={snap?.zone || (run ? stepLocations(run.steps)[run.times.length] : undefined)} />
+        <CampaignLevel zone={snap?.zone} edit={!!snap?.edit}/><CampaignRewardHint zone={snap?.zone || (run ? stepLocations(run.steps)[run.times.length] : undefined)} />
         <HudStepHint hint={current?.hint} />
         {nextStep && !run?.finished && (
           <div className="hud-next-line">
@@ -393,7 +418,6 @@ function App() {
       key={priceRequest}
       host={host}
       token={token}
-      shortcut={bindings.price && shortcutLabel(bindings.price.key)}
       onClose={() => overlayLayout('hide')}
       onItems={raw => {
         setItemPreview({raw});
@@ -451,7 +475,7 @@ function App() {
           </button>
         </aside>
 
-        <main>
+        <main key={config ? "config" : page === "Рынок" ? "market" : league}>
           <header>
             <div>
               <h1>{config ? 'Настройки' : page}</h1>
@@ -534,10 +558,13 @@ function App() {
               >
                 Сохранить подключение
               </button>
+              <CampaignLevel edit/><label>Лига приложения<select value={league} onChange={e => {const next = e.target.value; guard(() => write("league", next));}}>
+                {[...new Set([league, ...leagueOptions])].filter(Boolean).map(name => <option key={name}>{name}</option>)}
+              </select></label>
               <HotkeySettings bindings={bindings} onChange={setBindings} />
               <RegexSettings compact library={regex.library} update={regex.update} bindings={bindings} onBindings={setBindings}/>
             </section>
-          ) : page === 'Инструменты' ? (
+          ) : page === 'Фарм' ? <FarmStrategies/> : page === 'Инструменты' ? (
             <section>
               <div className="sectionhead">
                 <h2>Быстрый выбор раздела</h2>

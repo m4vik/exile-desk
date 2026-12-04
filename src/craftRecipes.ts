@@ -88,7 +88,7 @@ export const extraCraftRecipes: ReadyRecipe[] = [
     step('Preserved Jawbone', 'Последний подходящий префикс', 'Направь последний Desecration, открой в Well of Souls и остановись на полезном моде.', sinistralNecromancy, echoes),
   ], {baseRarity: 'rare'}),
   recipe('amulets', 'Стартовый +2 с Spirit или Rarity', 'Solar Amulet', 'Magic · +2 к нужной группе умений', [
-    step('Greater Essence of Opulence', 'Increased Rarity of Items found', 'Улучши базу до Rare. Если нужно заполнить свободный слот магической базы, сделай это до эссенции.'),
+    step('Greater Essence of Opulence', 'Suffix · (15–18)% increased Rarity of Items found', 'Улучши базу до Rare. Если нужно заполнить свободный слот магической базы, сделай это до эссенции.'),
     step('Preserved Collarbone', 'Spirit / Life / Energy Shield', 'Используй свободный префикс под Desecration.', sinistralNecromancy),
     step('Greater Exalted Orb', 'Сопротивления и полезные суффиксы', 'Добавь недостающие аффиксы, оставив доступный Desecrated-слот; открой результат в Well of Souls.', exaltation),
   ], {baseRarity: 'magic'}),
@@ -152,7 +152,7 @@ export const extraCraftRecipes: ReadyRecipe[] = [
     step("Armourer's Scrap", 'Качество и гнёзда', 'Добавь качество и подходящие усилители после оценки готовых модов.', "Artificer's Orb"),
   ], {baseRarity: 'rare', minItemLevel: 82}),
   recipe('helmets', 'Шлем с ES и редкостью', 'Ancestral Tiara', 'Magic · ilvl 82+ · один сильный префикс Energy Shield', [
-    step('Greater Essence of Opulence', 'Increased Rarity of Items found', 'Сделай заготовку Rare, сохраняя стартовый Energy Shield.'),
+    step('Greater Essence of Opulence', 'Suffix · (15–18)% increased Rarity of Items found', 'Сделай заготовку Rare, сохраняя стартовый Energy Shield.'),
     step('Perfect Exalted Orb', 'Energy Shield / Mana', 'Проверь оставшийся префикс перед применением направленного Omen.', sinistral),
     step('Preserved Rib', 'Второй сильный защитный префикс', 'Используй только при оставшемся префиксе. Если его нет, закончи на текущем результате или оцени другую заготовку.', sinistralNecromancy, echoes),
     step("Armourer's Scrap", 'Качество и защита', 'Сравни готовые значения ES с шлемами на Trade.'),
