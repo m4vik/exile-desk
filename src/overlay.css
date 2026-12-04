@@ -118,7 +118,7 @@ kbd {
 .ov-panel .rxo-icon:hover { color: #edf2ef; }
 .ov-panel .rxo-icon[aria-pressed='true'] { color: var(--mint); }
 
-.rxo-list { display: grid; gap: 1px; max-height: 360px; overflow-y: auto; scrollbar-width: thin; }
+.rxo-list { display: grid; gap: 1px; }
 
 .rxo-folder {
   display: grid;

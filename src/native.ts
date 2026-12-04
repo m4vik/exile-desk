@@ -466,21 +466,21 @@ export const forestDrill: Step[] = [
 ];
 
 /** In the in-game overlay window, resizes the window to the popup so no invisible area blocks the game. */
-export function useOverlayFit(ref: React.RefObject<HTMLElement | null>): void {
+export function useOverlayFit(ref: React.RefObject<HTMLElement | null>, target: 'overlay' | 'hud' = 'overlay'): void {
   React.useLayoutEffect(() => {
     const node = ref.current;
-    if (!node || !isTauri() || !new URLSearchParams(location.search).has('overlay')) return;
+    if (!node || !isTauri() || !new URLSearchParams(location.search).has(target)) return;
     let frame = 0;
     const report = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const box = node.getBoundingClientRect();
-        void invoke('fit_overlay', {width: Math.ceil(box.width), height: Math.ceil(box.height)}).catch(() => {});
+        void invoke(target === 'hud' ? 'fit_hud' : 'fit_overlay', {width: Math.ceil(box.width), height: Math.ceil(box.height)}).catch(() => {});
       });
     };
     const observer = new ResizeObserver(report);
     observer.observe(node);
     report();
     return () => {observer.disconnect(); cancelAnimationFrame(frame);};
-  }, [ref]);
+  }, [ref, target]);
 }

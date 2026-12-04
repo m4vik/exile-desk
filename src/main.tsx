@@ -28,6 +28,7 @@ import {
   type Run,
   type Snapshot,
   type Step,
+  useOverlayFit,
 } from './native';
 import {QuickPrice} from './quickPrice';
 import {QuickWheel} from './quickWheel';
@@ -43,6 +44,7 @@ import './overlay.css';
 const hudMode = new URLSearchParams(location.search).has('hud');
 const overlayWindow = new URLSearchParams(location.search).has('overlay');
 if (hudMode || overlayWindow) document.documentElement.dataset.window = 'overlay';
+if (hudMode) document.documentElement.dataset.hud = '1';
 
 const TABS = [
   {id: 'Кампания', icon: 'waystone', desc: 'Маршрут по актам, отслеживание зон и HUD'},
@@ -123,6 +125,8 @@ function DesktopCloseDialog() {
 function App() {
   const [page, setPage] = useState('Кампания');
   const [snap, setSnap] = useState<Snapshot>();
+  const hudRoot = useRef<HTMLDivElement>(null);
+  useOverlayFit(hudRoot, 'hud');
   const [anchor, setAnchor] = useState(0);
   const [tick, setTick] = useState(0);
   const [reference, setReference] = useState<Run | null>(null);
@@ -377,6 +381,7 @@ function App() {
 
     return (
       <div
+        ref={hudRoot}
         className="hud"
         onMouseDown={e => {
           if (snap?.edit && e.button === 0 && !(e.target as HTMLElement).closest('button,select,input,label,.hud-presets')) {

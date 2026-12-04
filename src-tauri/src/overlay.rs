@@ -149,6 +149,36 @@ fn place(window: &WebviewWindow, mode: &str, point: Option<(f64, f64)>) -> Resul
         .map_err(err)
 }
 
+/// Sizes the campaign HUD to its content so nothing is clipped or scrolled. The top-left corner stays
+/// where the player put it; the HUD only moves up if it would otherwise leave the screen.
+#[tauri::command]
+pub fn fit_hud(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    if window.label() != "hud" || !(1.0..=4000.0).contains(&width) || !(1.0..=4000.0).contains(&height) {
+        return Ok(());
+    }
+    let monitor = window
+        .current_monitor()
+        .map_err(err)?
+        .or(window.primary_monitor().map_err(err)?)
+        .ok_or("Монитор для HUD недоступен")?;
+    let area = monitor.work_area();
+    let scale = window.scale_factor().map_err(err)?;
+    let size = PhysicalSize::new(
+        ((width * scale).ceil() as u32).min(area.size.width.max(1)),
+        ((height * scale).ceil() as u32).min(area.size.height.max(1)),
+    );
+    if window.inner_size().map_err(err)? != size {
+        window.set_size(size).map_err(err)?;
+    }
+    let position = window.outer_position().map_err(err)?;
+    let bottom = area.position.y + area.size.height as i32;
+    if position.y + size.height as i32 > bottom {
+        let y = (bottom - size.height as i32).max(area.position.y);
+        window.set_position(PhysicalPosition::new(position.x, y)).map_err(err)?;
+    }
+    Ok(())
+}
+
 /// Shrinks or grows the overlay to the popup the page is showing, keeping it next to
 /// the cursor it was opened at.
 #[tauri::command]

@@ -224,7 +224,7 @@ fn poll(e:&mut Engine)->Result<bool,String>{
  let w=app.get_webview_window("hud").ok_or("HUD закрыт")?;
  if mode=="hide"{w.hide().map_err(err)?;}else{
  let editing=mode=="edit";
- w.set_size(tauri::LogicalSize::new(320.0,if editing{340.0}else{240.0})).map_err(err)?;
+ if !w.is_visible().map_err(err)?{w.set_size(tauri::LogicalSize::new(320.0,if editing{340.0}else{240.0})).map_err(err)?;}
  state.lock().map_err(err)?.edit=editing;
  if !w.is_visible().map_err(err)?{
    if let Some(m)=app.get_webview_window("main").and_then(|m|m.current_monitor().ok().flatten()){
@@ -338,4 +338,4 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
    if w.label()=="overlay"{api.prevent_close();let _=overlay::open_overlay(w.app_handle().clone(),"hide".into());}
   }
  })
- .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,open_craft_video,trade_link,overlay::open_overlay,overlay::fit_overlay,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}
+ .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,open_craft_video,trade_link,overlay::open_overlay,overlay::fit_overlay,overlay::fit_hud,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}
