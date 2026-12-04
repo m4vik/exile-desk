@@ -7,6 +7,7 @@ import {call, read} from './native';
 import catalog from './poe2Catalog.json';
 import {affixFor, modeLabels, modTheme, themeOrder} from './regexData';
 import {SearchBuilder} from './searchBuilder';
+import {VendorBuilder} from './vendorBuilder';
 import './atlasCatalog.css';
 
 // Match the minimum, higher digits at the first differing position, or any longer number.
@@ -25,12 +26,13 @@ export function minimumRoll(value:number) {
 type Mod = {text: string; regex: string; tags: string[]; tradeId?: string};
 const categories = {tablets: 'Таблетки', waystones: 'Карты', relics: 'Реликвии'} as const;
 type Category = keyof typeof categories;
-type Kind = Category | 'custom';
+type Kind = Category | 'custom' | 'vendor';
 const kinds: {id: Kind; label: string; hint: string; icon: string}[] = [
+  {id: 'vendor', label: 'Торговцы', hint: 'Шмот под билд', icon: 'gold'},
   {id: 'waystones', label: 'Карты', hint: 'Отсеять опасные моды', icon: 'waystone'},
   {id: 'tablets', label: 'Таблетки', hint: 'Лут и механики атласа', icon: 'Ritual Tablet'},
   {id: 'relics', label: 'Реликвии', hint: 'Испытание Сехем', icon: 'chaos'},
-  {id: 'custom', label: 'Свой текст', hint: 'Шмот, гемы, вендоры', icon: 'alchemy'},
+  {id: 'custom', label: 'Свой текст', hint: 'Любые фразы и гемы', icon: 'alchemy'},
 ];
 const tabletTags: Record<string, string> = {
   'Abyss Tablet': 'abyss', 'Breach Tablet': 'breach', 'Delirium Tablet': 'delirium',
@@ -96,7 +98,7 @@ export function AtlasCatalog({onUse, initial = 'tablets', leagueOverride}: {
   onUse?: (query: string, category?: string, title?: string) => void; initial?: Kind; leagueOverride?: string;
 }) {
   const [kind, setKind] = useState<Kind>(initial);
-  const category: Category = kind === 'custom' ? 'tablets' : kind;
+  const category: Category = kind === 'custom' || kind === 'vendor' ? 'tablets' : kind;
   const [tablet, setTablet] = useState(catalog.tabletBases[0]);
   const [rollValues,setRollValues] = useState<Record<string,string>>({});
   const [tier, setTier] = useState(onUse ? 0 : 15);
@@ -177,7 +179,7 @@ export function AtlasCatalog({onUse, initial = 'tablets', leagueOverride}: {
     finally {setPending(false);}
   }
 
-  const typeTiles = onUse ? kinds : kinds.filter(item => item.id !== 'custom');
+  const typeTiles = onUse ? kinds : kinds.filter(item => item.id !== 'custom' && item.id !== 'vendor');
   return <section className="catalog rx-builder">
     <div className="rx-intro">
       <div>
@@ -197,7 +199,8 @@ export function AtlasCatalog({onUse, initial = 'tablets', leagueOverride}: {
       </div>
     </Step>
 
-    {kind === 'custom' && onUse ? <SearchBuilder onUse={query => onUse(query, unfiledRegex)}/> : <>
+    {kind === 'vendor' && onUse ? <VendorBuilder onUse={(query, title) => onUse(query, 'Вендоры', title)}/> :
+     kind === 'custom' && onUse ? <SearchBuilder onUse={query => onUse(query, unfiledRegex)}/> : <>
     {category === 'tablets' && <Step n={2} title="Тип таблетки" hint="Общие моды есть на всех таблетках, а моды механики — только на своём типе">
       <div className="rx-tablet-row" role="group" aria-label="Тип таблетки">{catalog.tabletBases.map(name =>
         <button key={name} type="button" aria-pressed={tablet === name} onClick={() => {

@@ -14,7 +14,7 @@ import './regex.css';
 
 const changed = 'regex-library-changed';
 type Update = (edit: (library: RegexLibrary) => RegexLibrary) => Promise<void>;
-export type BuilderKind = 'waystones' | 'tablets' | 'relics' | 'custom';
+export type BuilderKind = 'waystones' | 'tablets' | 'relics' | 'custom' | 'vendor';
 const blank = (category = unfiledRegex): RegexEntry => ({id: '', title: '', category, query: ''});
 const icons: Record<string,string> = {'Вендоры':'gold','Карты':'waystone','Таблетки':'Ritual Tablet','Реликвии':'chaos'};
 const categoryIcon = (category: string) => icons[category] ?? 'alchemy';
@@ -25,7 +25,7 @@ const folderHints: Record<string,string> = {
   'Реликвии': 'Реликвии для Испытания Сехем',
   [unfiledRegex]: 'Запросы, которым не выбрана папка',
 };
-const builderFor: Record<string,BuilderKind> = {'Карты':'waystones','Таблетки':'tablets','Реликвии':'relics'};
+const builderFor: Record<string,BuilderKind> = {'Вендоры':'vendor','Карты':'waystones','Таблетки':'tablets','Реликвии':'relics'};
 const lines = (n: number) => n + ' ' + (n % 10 === 1 && n % 100 !== 11 ? 'строка' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? 'строки' : 'строк');
 const folders = (library: RegexLibrary) => [...new Set([...standardRegexCategories,...regexCategories(library)])];
 
