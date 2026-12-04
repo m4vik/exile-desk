@@ -13,9 +13,39 @@ const actions = {
   'regex-category-2': 'Меню категории 2',
   'regex-category-3': 'Меню категории 3',
 };
-type HotkeyCommand = keyof typeof actions;
+export type HotkeyCommand = keyof typeof actions;
 export type Bindings = Partial<Record<HotkeyCommand | 'widescreen', {key: string; error: string | null}>>;
 export const shortcutLabel = (key: string) => key.replace(/Control/gi, 'Ctrl').replace(/Space/gi, 'Пробел');
+
+/** One global shortcut with its own save button, for places that explain a single command in context. */
+export function HotkeyField({command, label, bindings, onChange}: {command: HotkeyCommand; label: string; bindings: Bindings; onChange: (bindings: Bindings) => void}) {
+  const binding = bindings[command];
+  const [value, setValue] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const current = value ?? binding?.key ?? '';
+  async function update(key: string) {
+    setBusy(true);
+    setMessage('');
+    try {
+      await call('set_hotkey', {command, key});
+      onChange(await call<Bindings>('hotkey_settings'));
+      setValue(undefined);
+      setMessage('Сохранено');
+    } catch (e) {
+      setMessage(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="hotkey-field" onSubmit={e => {e.preventDefault();void update(current);}}>
+    <label>{label}<input value={current} placeholder="Control+Shift+R" disabled={!binding} onChange={e => setValue(e.target.value)}/></label>
+    {value !== undefined && value !== (binding?.key ?? '') && <button disabled={busy || !current.trim()}>Сохранить</button>}
+    {!binding && <small>Работает в приложении для Windows</small>}
+    {binding?.error && <small role="alert">Не удалось зарегистрировать сочетание.</small>}
+    {message && <small role="status">{message}</small>}
+  </form>;
+}
 
 export function HotkeySettings({bindings, onChange, regex = false}: {bindings: Bindings; onChange: (bindings: Bindings) => void; regex?: boolean}) {
   const [draft, setDraft] = useState<Partial<Record<keyof typeof actions, string>>>({});

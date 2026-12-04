@@ -1,4 +1,5 @@
 import {CampaignRewardHint} from './campaignRewardHint';
+import {stepLocations} from '../shared/campaignGuide';
 import {PobStats} from './pobStats';
 import React, {useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
@@ -33,8 +34,9 @@ import {regexCategoryCommands} from '../shared/regexLibrary';
 import {sameRoute} from './reference';
 import {ReferencesPage} from './references';
 import {Ritual} from './ritual';
-import {Items, Library} from './tools';
+import {Items, Library, Notes} from './tools';
 import './style.css';
+import './overlay.css';
 
 const hudMode = new URLSearchParams(location.search).has('hud');
 const overlayWindow = new URLSearchParams(location.search).has('overlay');
@@ -45,15 +47,22 @@ const TABS = [
   {id: 'Рынок', icon: 'divine', desc: 'История обменов, расчёт перепродажи и поиск на Trade'},
   {id: 'Предметы', icon: 'mirror', desc: 'Сравнение, PoB2-экипировка и сундук'},
   {id: 'Крафт', icon: 'regal', desc: 'Рецепты, тренировка на выбранной базе и список покупок'},
-  {id: 'Библиотека', icon: 'chaos', desc: 'Заметки, чек-листы и regex'},
+  {id: 'Библиотека', icon: 'chaos', desc: 'Regex для поиска в игре: собрать, сохранить и вставить по клавише'},
   {id: 'Лут-фильтр', icon: 'artificers', desc: 'Редактор, версии и цены'},
   {id: 'Ритуал', icon: 'whittling', desc: 'Визуальный подбор наград за Tribute'},
   {id: 'Зачарование', icon: 'Solar Amulet', desc: 'Подбор пассивки на амулет и список Liquid Emotions'},
   {id: 'Build Checker', icon: 'mirror', desc: 'Статы и сравнение билдов PoB2'},
   {id: 'Справочники', icon: 'exalted', desc: 'Классы, бонусы, руны и убежища'},
+  {id: 'Заметки', icon: 'vaal', desc: 'Заметки и чек-листы'},
 ] as const;
 
-const WHEEL_TOOLS = [...TABS.slice(0, 7), {id: 'Проверка', icon: 'divine'}, {id:'Regex',icon:'alchemy'}];
+const NAV_GROUPS: {label: string; ids: readonly string[]}[] = [
+  {label: 'В игре', ids: ['Кампания', 'Библиотека', 'Лут-фильтр']},
+  {label: 'Торговля и крафт', ids: ['Рынок', 'Предметы', 'Крафт', 'Ритуал', 'Зачарование']},
+  {label: 'Справка', ids: ['Build Checker', 'Справочники', 'Заметки']},
+];
+
+const WHEEL_TOOLS = [{id:'Regex',icon:'alchemy'}, {id: 'Проверка', icon: 'divine'}, ...TABS.slice(0, 8)];
 type RegexMenuCommand = 'regex-menu' | typeof regexCategoryCommands[number] | `regex-custom:${string}`;
 type OverlayLayout = 'compact' | 'expand' | 'price' | 'hide' | RegexMenuCommand;
 const isRegexMenu = (layout: string): layout is RegexMenuCommand =>
@@ -231,6 +240,14 @@ function App() {
     };
   }, []);
 
+  // In game, clicking anywhere outside a popup returns to the game and hides it.
+  useEffect(() => {
+    if (!overlayWindow || !isTauri() || !(wheelOpen || regexMenu)) return;
+    const onBlur = () => overlayLayout('hide');
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [wheelOpen, regexMenu]);
+
   useEffect(() => {
     if (!isTauri() || overlayWindow || hudMode) return;
     const sub = subscribe<string>('regex-hotkey-error',setError);
@@ -357,7 +374,7 @@ function App() {
           <StepKindIcon kind={kind} size={17} />
           <strong>{current?.name || (run?.finished ? 'Финиш' : 'Ожидание входа в зону')}</strong>
         </div>
-        <CampaignRewardHint zone={snap?.zone || current?.zone} />
+        <CampaignRewardHint zone={snap?.zone || (run ? stepLocations(run.steps)[run.times.length] : undefined)} />
         <HudStepHint hint={current?.hint} />
         {nextStep && !run?.finished && (
           <div className="hud-next-line">
@@ -404,22 +421,28 @@ function App() {
               setConfig(false);
             }}
           >
-            <CurrencyIcon id="waystone" size={30} />
-            <span>Exile Desk</span>
+            <CurrencyIcon id="waystone" size={28} />
+            <span>Exile Desk<small>Path of Exile 2</small></span>
           </button>
           <nav aria-label="Разделы приложения">
-            {TABS.map(tab => (
-              <button
-                key={tab.id}
-                className={page === tab.id && !config ? 'nav on' : 'nav'}
-                onClick={() => {
-                  setPage(tab.id);
-                  setConfig(false);
-                }}
-              >
-                <CurrencyIcon id={tab.icon} size={20} />
-                <span>{tab.id}</span>
-              </button>
+            {NAV_GROUPS.map(group => (
+              <div className="nav-group" key={group.label}>
+                <small className="nav-label">{group.label}</small>
+                {TABS.filter(tab => group.ids.includes(tab.id)).map(tab => (
+                  <button
+                    key={tab.id}
+                    className={page === tab.id && !config ? 'nav on' : 'nav'}
+                    aria-current={page === tab.id && !config ? 'page' : undefined}
+                    onClick={() => {
+                      setPage(tab.id);
+                      setConfig(false);
+                    }}
+                  >
+                    <CurrencyIcon id={tab.icon} size={18} />
+                    <span>{tab.id}</span>
+                  </button>
+                ))}
+              </div>
             ))}
           </nav>
           <button className={config ? 'settings on' : 'settings'} onClick={() => setConfig(!config)}>
@@ -512,7 +535,7 @@ function App() {
                 Сохранить подключение
               </button>
               <HotkeySettings bindings={bindings} onChange={setBindings} />
-              <RegexSettings library={regex.library} update={regex.update} bindings={bindings} onBindings={setBindings}/>
+              <RegexSettings compact library={regex.library} update={regex.update} bindings={bindings} onBindings={setBindings}/>
             </section>
           ) : page === 'Инструменты' ? (
             <section>
@@ -546,8 +569,10 @@ function App() {
             <PobStats />
           ) : page === 'Справочники' ? (
             <ReferencesPage />
+          ) : page === 'Заметки' ? (
+            <Notes />
           ) : page === 'Библиотека' || page === 'Крафт' ? (
-            <Library host={host} token={token} key={page} craft={page === 'Крафт'} regex={regex}/>
+            <Library bindings={bindings} onBindings={setBindings} host={host} token={token} key={page} craft={page === 'Крафт'} regex={regex}/>
           ) : (
             <CampaignTracker
               snap={snap}

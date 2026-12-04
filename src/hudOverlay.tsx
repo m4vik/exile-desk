@@ -1,4 +1,5 @@
 import {CampaignRewardHint} from './campaignRewardHint';
+import {stepLocations} from '../shared/campaignGuide';
 import React, {useState} from 'react';
 import {classifyStepKind, detectStepAct, ACT_META} from '../shared/campaignTracker';
 import {displayZone} from './actOneRoute';
@@ -89,7 +90,7 @@ export function FloatingHudPreview({
         <strong>{current?.name || (run?.finished ? 'Финиш!' : 'Ожидание входа в зону')}</strong>
       </div>
 
-      <CampaignRewardHint zone={zone || current?.zone} />
+      <CampaignRewardHint zone={zone || (run ? stepLocations(run.steps)[run.times.length] : undefined)} />
         <HudStepHint hint={current?.hint} />
 
       {nextStep && !run?.finished && (

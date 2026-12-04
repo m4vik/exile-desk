@@ -1,4 +1,5 @@
-import {CampaignRewardHint} from './campaignRewardHint';
+import {GuideLegend, RewardChips, TrickList, useGuideMode} from './campaignRewardHint';
+import {rewardsAt, rewardsBySteps, stepLocations, tricksAt, tricksBySteps} from '../shared/campaignGuide';
 import React, {useMemo, useState} from 'react';
 import {
   classifyStepKind,
@@ -34,7 +35,12 @@ import {importReference} from './reference';
 import {RouteBoard} from './routeBoard';
 import {RouteLibrary} from './routes';
 import {RunHistory} from './runHistory';
-import {CampaignLocations, previousLocationRun} from './campaignLocations';
+import {actPace, livePace, locationPace, stepPace} from '../shared/campaignPace';
+import {locationTotals} from '../shared/campaignLocationTimes';
+import {detectStepAct} from '../shared/campaignTracker';
+import {sameRoute} from './reference';
+import {recordEndingAt, speedrunCheckedAt} from './speedrunRecords';
+import './campaign.css';
 
 export const FULL_CAMPAIGN_STEPS: Step[] = [
   ...actOneRoute,
@@ -118,13 +124,49 @@ const ROUTE_PRESETS: Array<{
   },
 ];
 
-function formatDelta(ms: number | null): {text: string; cls: string} {
-  if (ms === null) return {text: '', cls: ''};
-  return {
-    text: (ms < 0 ? '−' : '+') + clock(Math.abs(ms)),
-    cls: ms <= 0 ? 'delta-pos' : 'delta-neg',
-  };
+
+function LocationList({zones, target, currentZone, acts, hasComparison}: {
+  zones: {zone: string; duration: number}[]; target?: {zone: string; duration: number}[]; currentZone?: string; acts?: ActId; hasComparison: boolean;
+}) {
+  const rows = locationPace(zones, target, currentZone)
+    .filter(row => !acts || detectStepAct({name: '', zone: row.zone, hint: ''}, acts) === acts);
+  if (!rows.length) return <p className="pace-empty">Время по локациям появится, когда трекер увидит смену зоны в Client.txt. Повторные заходы суммируются, паузы не считаются.</p>;
+  const longest = Math.max(...rows.map(row => row.durationMs));
+  return <div className="pace-table" role="table" aria-label="Время по локациям">
+    <div className="pace-row pace-row-head" role="row">
+      <span role="columnheader">Локация</span>
+      <span role="columnheader">Этот забег</span>
+      <span role="columnheader">{hasComparison ? 'Раньше' : ''}</span>
+    </div>
+    {rows.map(row => <div key={row.zone} role="row" className="pace-row" data-status={row.current ? 'current' : 'done'}>
+      <span role="cell" className="pace-step">
+        <span className="pace-name"><strong>{displayZone(row.zone)}</strong>
+          <span className="zone-bar"><i style={{width: `${Math.max(3, row.durationMs / longest * 100)}%`}}/></span></span>
+      </span>
+      <span role="cell" className="pace-time"><span className="mono" data-live={row.current}>{short(row.durationMs)}</span>{row.current ? <small>ты здесь</small> : <Delta ms={row.deltaMs}/>}</span>
+      <span role="cell" className="pace-time">{row.targetMs !== null ? <small className="mono">{short(row.targetMs)}</small> : <small>{hasComparison ? 'нет данных' : ''}</small>}</span>
+    </div>)}
+  </div>;
 }
+
+/** 20:32 or 1:32:18 — shorter than the HH:MM:SS clock for tables. */
+function short(ms: number) {
+  const s = Math.floor(Math.abs(ms) / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor(s / 60) % 60;
+  const sec = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+
+function Delta({ms, words = false}: {ms: number | null; words?: boolean}) {
+  if (ms === null) return null;
+  const ahead = ms <= 0;
+  return <span className={'pace ' + (ahead ? 'pace-ahead' : 'pace-behind')}>
+    {ahead ? '−' : '+'}{short(ms)}{words && (ahead ? ' впереди' : ' позади')}
+  </span>;
+}
+
+type Comparison = {id: 'reference' | 'pb' | 'last'; label: string; hint: string; run: Run};
 
 export function CampaignTracker({
   snap,
@@ -132,9 +174,6 @@ export function CampaignTracker({
   active,
   elapsed,
   best,
-  matchingReference,
-  delta,
-  deltaText,
   ready,
   build,
   steps,
@@ -167,76 +206,78 @@ export function CampaignTracker({
   onGuard: (fn: () => Promise<unknown>) => void;
   onOpenHud: () => void;
 }) {
-  const [selectedAct, setSelectedAct] = useState<ActId | 'all'>('all');
+  const [selectedAct, setSelectedAct] = useState<ActId | 'all'>();
   const [editor, setEditor] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'none' | 'starters' | 'pob' | 'editor' | 'board' | 'history'>('none');
   const [logNotice, setLogNotice] = useState('');
+  const [comparisonId, setComparisonId] = useState<Comparison['id']>();
+  const [detailView, setDetailView] = useState<'steps' | 'zones'>('steps');
+  const [guideMode, setGuideMode] = useGuideMode();
 
   const sourceSteps = active ? run!.steps : steps;
+  const times = active || run?.finished ? run?.times ?? [] : [];
   const completedCount = active ? run!.times.length : run?.finished ? run.steps.length : 0;
   const current = active ? run!.steps[completedCount] : sourceSteps[0];
   const nextStep = active ? run!.steps[completedCount + 1] : sourceSteps[1];
-  const locationRun = run?.steps.length ? run : history.find(entry => entry.locationTimes?.length);
-  const historyLocationIndex = locationRun?.finished ? history.findIndex(entry =>
-    entry === locationRun || (entry.build === locationRun.build && entry.elapsed === locationRun.elapsed &&
-      entry.times.length === locationRun.times.length && entry.times.every((time, index) => time === locationRun.times[index]))) : -1;
-  const previousLocations = locationRun ? previousLocationRun(locationRun, history.slice(historyLocationIndex + 1)) : undefined;
+  const liveElapsed = active || run?.finished ? elapsed : 0;
 
-  const acts = useMemo(
-    () => summarizeActs(sourceSteps, run?.times ?? [], best?.times),
-    [sourceSteps, run?.times, best?.times],
-  );
+  // Everything the player can race against on this exact route, best-informed first.
+  const comparisons = useMemo(() => {
+    const fits = (other: Run | null | undefined): other is Run => !!other && other.times.length === sourceSteps.length && sameRoute(other.steps, sourceSteps);
+    // A finished run is also the newest history entry; it can't be its own comparison.
+    const self = (entry: Run) => !!run?.finished && entry.elapsed === run.elapsed && entry.times.every((time, i) => time === run.times[i]);
+    const finished = history.filter(entry => entry.finished && fits(entry) && !self(entry));
+    const pb = finished.reduce<Run | undefined>((fastest, entry) => !fastest || entry.elapsed < fastest.elapsed ? entry : fastest, undefined);
+    const last = finished[0];
+    const list: Comparison[] = [];
+    if (fits(reference)) list.push({id: 'reference', label: 'Эталон', hint: 'Импортированные сплиты', run: reference});
+    if (pb) list.push({id: 'pb', label: 'Личный рекорд', hint: 'Твой самый быстрый забег', run: pb});
+    if (last && last !== pb) list.push({id: 'last', label: 'Прошлый забег', hint: 'Последняя завершённая попытка', run: last});
+    return list;
+  }, [history, reference, sourceSteps, run]);
+  const comparison = comparisons.find(item => item.id === comparisonId) ?? comparisons.find(item => item.run === best) ?? comparisons[0];
+  const target = comparison?.run.times;
+
+  const acts = useMemo(() => summarizeActs(sourceSteps, times, target), [sourceSteps, times, target]);
   const stepActs = useMemo(() => tagStepActs(sourceSteps), [sourceSteps]);
+  const paces = stepPace(sourceSteps.length, times, liveElapsed, active, target);
+  const pace = livePace(times, liveElapsed, active, target);
+  const activeAct = acts.find(a => a.status === 'active') ?? acts.at(-1);
+  // World records cover whole acts, so only compare when this route starts at Act 1 and runs the act to its end.
+  const startsAtActOne = acts[0]?.id === 'act1' && !!sourceSteps[0] && sameRoute([sourceSteps[0]], [actOneRoute[0]]);
+  const fullActEnds: Partial<Record<ActId, Step>> = {act1: actOneRoute.at(-1), act2: actTwoRoute.at(-1), act3: actThreeRoute.at(-1)};
+  const wrFor = (act: ActSummary) => {
+    const record = startsAtActOne ? recordEndingAt(act.id) : undefined;
+    const last = fullActEnds[act.id];
+    return record && last && sameRoute([sourceSteps[act.endIndex]], [last]) ? record : undefined;
+  };
+  const shownAct: ActId | 'all' = selectedAct && (selectedAct === 'all' || acts.some(a => a.id === selectedAct))
+    ? selectedAct : acts.length > 1 && activeAct ? activeAct.id : 'all';
+  const detailActs = shownAct === 'all' ? acts : acts.filter(a => a.id === shownAct);
+  // Rewards follow the area a step is played in; Act 1 routes begin on the Riverbank.
+  const routeStart = sourceSteps[0] && sameRoute([sourceSteps[0]], [actOneRoute[0]]) ? 'The Riverbank' : '';
+  const stepRewards = useMemo(() => rewardsBySteps(sourceSteps, routeStart), [sourceSteps, routeStart]);
+  const hereZone = (active && snap?.zone) || (stepLocations(sourceSteps, routeStart)[completedCount] ?? '');
+  const hereRewards = rewardsAt(hereZone);
+  const stepTricks = useMemo(() => tricksBySteps(sourceSteps, routeStart), [sourceSteps, routeStart]);
+  const hereTricks = tricksAt(hereZone);
 
-  const activeActSummary: ActSummary | undefined = useMemo(() => {
-    return acts.find(a => a.status === 'active') ?? acts.at(-1);
-  }, [acts]);
-
-  // Show active act steps during a multi-act run if user hasn't picked a filter manually
-  const effectiveActFilter: ActId | 'all' =
-    selectedAct !== 'all' && acts.some(a => a.id === selectedAct)
-      ? selectedAct
-      : acts.length > 1 && activeActSummary
-        ? activeActSummary.id
-        : 'all';
-
-  const visibleStepIndices = useMemo(() => {
-    const indices: number[] = [];
-    for (let i = 0; i < sourceSteps.length; i++) {
-      if (effectiveActFilter === 'all' || stepActs[i] === effectiveActFilter) {
-        indices.push(i);
-      }
-    }
-    return indices;
-  }, [sourceSteps, stepActs, effectiveActFilter]);
-
-  // Next upcoming zoned steps for 1-click Web testing of Exile UI auto-progression
   const upcomingZonedChoices = useMemo(() => {
     const start = active ? completedCount : 0;
-    const out: Array<{stepIndex: number; name: string; zone: string; skipsBoss: boolean}> = [];
+    const out: Array<{stepIndex: number; zone: string; skipsBoss: boolean}> = [];
     for (let i = start; i < Math.min(sourceSteps.length, start + 5); i++) {
       const s = sourceSteps[i];
-      if (!s.zone) continue;
-      if (out.some(item => item.zone === s.zone)) continue;
-      out.push({
-        stepIndex: i,
-        name: s.name,
-        zone: s.zone,
-        skipsBoss: i > start && !sourceSteps[start].zone,
-      });
+      if (!s.zone || out.some(item => item.zone === s.zone)) continue;
+      out.push({stepIndex: i, zone: s.zone, skipsBoss: i > start && !sourceSteps[start].zone});
       if (out.length >= 3) break;
     }
     return out;
   }, [sourceSteps, active, completedCount]);
 
-  const progressPct = sourceSteps.length
-    ? Math.min(100, Math.round((completedCount / sourceSteps.length) * 100))
-    : 0;
-
   async function selectPreset(preset: (typeof ROUTE_PRESETS)[number]) {
     onSetBuild(preset.build);
     onSetSteps(preset.steps);
-    setSelectedAct('all');
+    setSelectedAct(undefined);
     await write('route', {build: preset.build, steps: preset.steps});
   }
 
@@ -249,234 +290,224 @@ export function CampaignTracker({
   }
 
   const currentKind = current ? classifyStepKind(current) : 'zone';
+  const status = run?.finished ? 'Финиш' : active ? (run?.running ? 'Идёт забег' : 'Пауза') : 'Не начат';
+  const logState = snap?.logError ? 'error' : snap?.log ? 'on' : 'off';
+  const zones = run?.steps.length ? locationTotals(run, liveElapsed || run.elapsed) : [];
 
   return (
     <div className="campaign-shell">
-      {/* 1. Act Progress Rail (Exile UI style) */}
-      {acts.length > 0 && (
-        <div className="act-rail" role="tablist" aria-label="Прогресс по актам">
-          {acts.length > 1 && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveActFilter === 'all'}
-              className={`act-card act-card-all ${effectiveActFilter === 'all' ? 'selected' : ''}`}
-              onClick={() => setSelectedAct('all')}
-            >
-              <span className="act-card-head">
-                <strong>Все акты</strong>
-                <span className="mono">{completedCount}/{sourceSteps.length}</span>
-              </span>
-              <span className="act-bar">
-                <span style={{width: `${progressPct}%`}} />
-              </span>
-            </button>
-          )}
-          {acts.map(act => {
-            const pct = act.totalSteps ? Math.round((act.completedSteps / act.totalSteps) * 100) : 0;
-            const d = formatDelta(act.deltaMs);
-            const isSelected = effectiveActFilter === act.id;
-            return (
-              <button
-                key={act.id}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                className={`act-card status-${act.status} ${isSelected ? 'selected' : ''}`}
-                onClick={() => setSelectedAct(act.id)}
-              >
-                <span className="act-card-head">
-                  <strong>{act.shortLabel}</strong>
-                  <span className="mono">
-                    {act.status === 'done' && act.splitMs !== null
-                      ? clock(act.splitMs)
-                      : `${act.completedSteps}/${act.totalSteps}`}
-                  </span>
-                </span>
-                <span className="act-card-meta">
-                  <span>{act.status === 'done' ? 'Пройден' : act.status === 'active' ? 'В процессе' : 'Ожидает'}</span>
-                  {d.text && <span className={`mono ${d.cls}`}>{d.text}</span>}
-                </span>
-                <span className="act-bar">
-                  <span style={{width: `${pct}%`}} />
-                </span>
-              </button>
-            );
-          })}
+      <section className="run-hero" data-state={run?.finished ? 'finished' : active ? (run?.running ? 'running' : 'paused') : 'idle'}>
+        <div className="run-hero-top">
+          <div className="run-kicker">
+            <span className="run-status"><i aria-hidden="true"/>{status}</span>
+            <strong>{active ? run?.build : build}</strong>
+            <span className="run-log" data-state={logState} title={snap?.logError ?? snap?.log ?? ''}>
+              {logState === 'error' ? 'Client.txt: ошибка' : logState === 'on' ? `Client.txt · ${snap?.zone ? displayZone(snap.zone) : 'ждёт смену зоны'}` : 'Client.txt не подключён'}
+            </span>
+          </div>
+          {comparisons.length > 0 ? <div className="segmented run-compare" role="group" aria-label="С чем сравнивать">
+            <small>Сравнивать с</small>
+            {comparisons.map(item => <button key={item.id} type="button" className="seg" title={`${item.hint} · ${short(item.run.elapsed)}`}
+              aria-pressed={item === comparison} onClick={() => setComparisonId(item.id)}>{item.label}</button>)}
+          </div> : <small className="run-compare-empty">Сравнение появится после первого завершённого забега или импорта эталона</small>}
         </div>
-      )}
 
-      {/* 2. Exile UI Live Hero Panel */}
-      <section className="exile-hero">
-        <div className="exile-hero-left">
-          <div className="exile-hero-kicker">
-            <CurrencyIcon id="waystone" size={22} />
-            <span>{activeActSummary?.label ?? 'Кампания PoE 2'}</span>
-            <span aria-hidden="true">·</span>
-            <span>{active ? run?.build : build}</span>
-          </div>
-          <div className="exile-timer-row">
+        <div className="run-hero-main">
+          <div className="run-clock">
             <div className="timer">
-              {clock(elapsed)}
-              <em>.{String(Math.floor(elapsed / 10) % 100).padStart(2, '0')}</em>
+              {clock(liveElapsed)}
+              <em>.{String(Math.floor(liveElapsed / 10) % 100).padStart(2, '0')}</em>
             </div>
-            <div className="exile-pace">
-              <div>
-                <small>{matchingReference ? 'Эталон' : 'Личный рекорд'}</small>
-                <strong className="mono">{best ? clock(best.elapsed) : '—'}</strong>
+            {(comparison && (active || run?.finished)) && <div className="run-pace" data-trend={pace === null ? 'none' : pace <= 0 ? 'ahead' : 'behind'}>
+              {pace === null ? <span className="run-pace-empty">Темп появится после первого сплита</span> : <>
+                <strong>{pace <= 0 ? '−' : '+'}{short(pace)}</strong>
+                <span>{pace <= 0 ? 'опережаешь' : 'отстаёшь'} · {comparison?.label.toLowerCase()}</span>
+              </>}
+            </div>}
+            {comparison && <dl className="run-facts">
+              <div><dt>{comparison.label}</dt><dd className="mono">{short(comparison.run.elapsed)}</dd></div>
+              {pace !== null && !run?.finished && <div><dt>Прогноз финиша</dt><dd className="mono">{short(comparison.run.elapsed + pace)}</dd></div>}
+            </dl>}
+          </div>
+
+          <div className="exile-objective-col">
+            <div className="exile-current-card">
+              <div className="exile-obj-header">
+                <span className="exile-obj-type">
+                  <StepKindIcon kind={currentKind} size={18} />
+                  <span>{active ? `Сейчас · ${StepKindLabel(currentKind)}` : run?.finished ? 'Готово' : 'Первый этап'}</span>
+                </span>
+                {current?.zone && !(run?.finished && !active) && <span className="mono exile-zone-code">{displayZone(current.zone)}</span>}
               </div>
-              {deltaText && (
-                <div className={delta !== null && delta <= 0 ? 'delta-pos' : 'delta-neg'}>
-                  <small>Темп</small>
-                  <strong className="mono">{deltaText}</strong>
-                </div>
-              )}
+              <h3>{run?.finished && !active ? 'Кампания завершена!' : current?.name || 'Выбери маршрут'}</h3>
+              {active && paces[completedCount]?.segmentMs !== null && <div className="run-step-clock">
+                <span className="mono">{short(paces[completedCount].segmentMs!)}</span>
+                {paces[completedCount].targetSegmentMs !== null && <small>обычно {short(paces[completedCount].targetSegmentMs!)}</small>}
+              </div>}
+              {!(run?.finished && !active) && <>
+                <HudStepHint hint={current?.hint} />
+                {guideMode !== 'off' && (hereRewards.length > 0 || hereTricks.length > 0) && <div className="run-here-rewards">
+                  <small>{hereRewards.length ? 'Награды' : 'Скипы'} в зоне{hereZone ? ' · ' + displayZone(hereZone).replace(/ \([^)]*\)$/, '') : ''}</small>
+                  <RewardChips items={hereRewards} mode={guideMode} detailed/>
+                  <TrickList items={hereTricks} mode={guideMode} detailed/>
+                </div>}
+              </>}
             </div>
-          </div>
-
-          <div className="exile-progress-wrap">
-            <div className="exile-progress-meta">
-              <span>Прогресс маршрута: {completedCount} из {sourceSteps.length}</span>
-              <span className="mono">{progressPct}%</span>
-            </div>
-            <div className="exile-progress-track">
-              <div className="exile-progress-fill" style={{width: `${progressPct}%`}} />
-            </div>
-          </div>
-
-          <div className="actions exile-hero-actions">
-            {active ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onAction(run?.running ? 'pause' : 'resume')}
-                >
-                  {run?.running ? 'Пауза' : 'Продолжить'}
-                </button>
-                <button type="button" disabled={!run?.running} onClick={() => onAction('split')}>
-                  Сплит вручную
-                </button>
-                <button type="button" disabled={!run?.times.length} onClick={() => onAction('undo')}>
-                  Шаг назад
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (confirm('Сбросить текущую попытку?')) onAction('reset');
-                  }}
-                >
-                  Сброс
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!ready || editor}
-                  onClick={() => onAction('start')}
-                >
-                  ▶ Начать забег
-                </button>
-                <button type="button" onClick={onOpenHud}>
-                  Открыть HUD оверлей
-                </button>
-              </>
+            {nextStep && !run?.finished && (
+              <div className="exile-next-card">
+                <span className="exile-next-label"><StepKindIcon kind={classifyStepKind(nextStep)} size={15} /><span>Далее</span></span>
+                <strong>{nextStep.name}</strong>
+                {nextStep.zone && <small className="mono">{displayZone(nextStep.zone)}</small>}
+              </div>
             )}
           </div>
         </div>
 
-        {/* Right side: Current Objective + Next Objective (Exile UI live card) */}
-        <div className="exile-objective-col">
-          <div className="exile-current-card">
-            <div className="exile-obj-header">
-              <span className="exile-obj-type">
-                <StepKindIcon kind={currentKind} size={18} />
-                <span>{active ? `Текущая цель · ${StepKindLabel(currentKind)}` : 'Стартовый этап'}</span>
-              </span>
-              {current?.zone && (
-                <span className="mono exile-zone-code">{displayZone(current.zone)}</span>
-              )}
-            </div>
-            <h3>{current?.name || (run?.finished ? 'Кампания завершена!' : 'Выбери маршрут')}</h3>
-            <CampaignRewardHint zone={current?.zone} />
-        <HudStepHint hint={current?.hint} />
-          </div>
-
-          {nextStep && !run?.finished && (
-            <div className="exile-next-card">
-              <span className="exile-next-label">
-                <StepKindIcon kind={classifyStepKind(nextStep)} size={15} />
-                <span>Далее</span>
-              </span>
-              <strong>{nextStep.name}</strong>
-              {nextStep.zone && <small className="mono">{nextStep.zone}</small>}
-            </div>
-          )}
+        <div className="run-acts-bar" aria-label={`Пройдено ${completedCount} из ${sourceSteps.length} этапов`}>
+          {acts.map(act => <span key={act.id} style={{flexGrow: act.totalSteps}} data-status={act.status} title={act.label}>
+            <i style={{width: `${Math.round(act.completedSteps / act.totalSteps * 100)}%`}}/>
+            <small>{act.shortLabel}</small>
+          </span>)}
         </div>
+
+        <div className="actions run-actions">
+          {active ? <>
+            <button type="button" className="primary" onClick={() => onAction(run?.running ? 'pause' : 'resume')}>{run?.running ? '❚❚ Пауза' : '▶ Продолжить'}</button>
+            <button type="button" disabled={!run?.running} onClick={() => onAction('split')}>Сплит вручную</button>
+            <button type="button" disabled={!run?.times.length} onClick={() => onAction('undo')}>↶ Шаг назад</button>
+            <button type="button" onClick={onOpenHud}>HUD в игре</button>
+            <button type="button" className="run-reset" onClick={() => {if (confirm('Сбросить текущую попытку?')) onAction('reset');}}>Сбросить</button>
+          </> : <>
+            <button type="button" className="primary" disabled={!ready || editor} onClick={() => onAction('start')}>▶ Начать забег</button>
+            <button type="button" onClick={onOpenHud}>HUD в игре</button>
+            {logState !== 'on' && <button type="button" onClick={handleAutoConnectLog}>{isTauri() ? 'Найти Client.txt' : 'Подключить Client.txt'}</button>}
+            {!active && <small className="run-start-hint">Забег стартует сам при входе в первую зону маршрута</small>}
+          </>}
+        </div>
+        {logNotice && <small role="status">{logNotice}</small>}
+        {!isTauri() && upcomingZonedChoices.length > 0 && <div className="sim-zone-pills" role="group" aria-label="Симуляция входа в локацию">
+          <small>Тест без игры · войти в зону:</small>
+          {upcomingZonedChoices.map(choice => <button key={choice.stepIndex} type="button"
+            title={`Симулировать запись Client.txt для «${choice.zone}»`} onClick={() => onGuard(() => call('simulate_zone', {zone: choice.zone}))}>
+            → {choice.zone}{choice.skipsBoss ? ' (авто-босс)' : ''}
+          </button>)}
+        </div>}
       </section>
 
-      {/* 3. Auto-Sync Client.txt Bar (Zero Text Inputs!) */}
-      <section className="autosync-strip" aria-label="Автосинхронизация с игрой">
-        <div className="autosync-info">
-          <div className="autosync-title">
-            <strong>Авто-трекинг по Client.txt</strong>
-            <span className="autosync-state">
-              {snap?.logError
-                ? `Ошибка чтения · ${snap.logError}`
-                : snap?.log
-                  ? `Подключён · ${snap.zone ? 'Зона: ' + displayZone(snap.zone) : 'ожидание смены локации'}`
-                  : 'Авто-переход при входе в локацию · авто-старт при входе в Акт 1'}
+      {acts.length > 1 && <div className="act-strip" role="tablist" aria-label="Акты">
+        <button type="button" role="tab" aria-selected={shownAct === 'all'} className="act-tile act-tile-all" onClick={() => setSelectedAct('all')}>
+          <span className="act-tile-head"><strong>Все акты</strong><small>{completedCount}/{sourceSteps.length}</small></span>
+          <span className="act-tile-time mono">{liveElapsed ? short(liveElapsed) : '—'}</span>
+          <span className="act-tile-cmp">{comparison ? <>{short(comparison.run.elapsed)} <Delta ms={pace}/></> : 'весь маршрут'}</span>
+        </button>
+        {acts.map(act => {
+          const p = actPace(act, times, liveElapsed, active, target);
+          const record = wrFor(act);
+          return <button key={act.id} type="button" role="tab" aria-selected={shownAct === act.id}
+            className="act-tile" data-status={act.status} onClick={() => setSelectedAct(act.id)}>
+            <span className="act-tile-head"><strong>{act.shortLabel}</strong>
+              <small>{act.status === 'done' ? '✓ пройден' : act.status === 'active' ? (active ? 'сейчас' : `${act.completedSteps}/${act.totalSteps}`) : `${act.totalSteps} эт.`}</small></span>
+            <span className="act-tile-time mono" data-live={p.live}>{p.durationMs !== null ? short(p.durationMs) : '—'}</span>
+            <span className="act-tile-cmp">
+              {p.targetDurationMs !== null ? <>{short(p.targetDurationMs)} <Delta ms={p.deltaMs}/></> : comparison ? 'нет данных' : ' '}
             </span>
+            {record && <span className="act-tile-wr" title={`Мировой рекорд ${record.label}: ${record.runner}, версия ${record.version}`}>WR {short(record.ms)}</span>}
+            <span className="act-bar"><span style={{width: `${Math.round(act.completedSteps / act.totalSteps * 100)}%`}}/></span>
+          </button>;
+        })}
+      </div>}
+
+      <section className="act-detail">
+        <div className="act-detail-head">
+          <div>
+            <h2>{shownAct === 'all' ? 'Весь маршрут' : acts.find(a => a.id === shownAct)?.label ?? 'Маршрут'}</h2>
+            <small>{comparison ? `Сравнение: ${comparison.label.toLowerCase()} · ${short(comparison.run.elapsed)}` : 'Время этапов записывается автоматически по смене зон'}</small>
           </div>
-          {logNotice && <small role="status">{logNotice}</small>}
+          <div className="act-detail-controls">
+          <div className="segmented" role="group" aria-label="Награды и подсказки">
+            <small>Награды</small>
+            {([['full', 'Все'], ['speed', 'Спидран'], ['off', 'Скрыть']] as const).map(([id, label]) =>
+              <button key={id} type="button" className="seg" aria-pressed={guideMode === id} onClick={() => setGuideMode(id)}
+                title={id === 'full' ? 'Все награды и бонусы по зонам' : id === 'speed' ? 'Что брать, а что можно пропустить ради скорости' : 'Без наград'}>{label}</button>)}
+          </div>
+          <div className="segmented" role="group" aria-label="Вид">
+            <button type="button" className="seg" aria-pressed={detailView === 'steps'} onClick={() => setDetailView('steps')}>Этапы</button>
+            <button type="button" className="seg" aria-pressed={detailView === 'zones'} onClick={() => setDetailView('zones')}>Локации{zones.length ? ` · ${zones.length}` : ''}</button>
+          </div>
+          </div>
         </div>
+        {guideMode === 'speed' && <GuideLegend/>}
+        {guideMode !== 'off' && detailView === 'steps' && (() => {
+          const core = detailActs.flatMap(act => stepRewards.slice(act.startIndex, act.endIndex + 1).flat()).filter(item => item.pick === 'core');
+          return core.length > 0 && <div className="act-core">
+            <small>Постоянные бонусы {shownAct === 'all' ? 'маршрута' : 'акта'} — проверь, что ничего не пропустил</small>
+            <RewardChips items={core} mode="full"/>
+          </div>;
+        })()}
 
-        <div className="autosync-controls">
-          <button type="button" onClick={handleAutoConnectLog}>
-            {isTauri() ? 'Найти Client.txt автоматически' : 'Подключить файл Client.txt'}
-          </button>
+        {detailActs.map(act => {
+          const record = wrFor(act);
+          if (!record) return null;
+          const end = times[act.endIndex] ?? (act.status === 'active' && active && liveElapsed > record.ms ? liveElapsed : null);
+          return <div key={record.id} className="wr-strip">
+            <span className="wr-badge">WR</span>
+            <span><b>{record.label}: {short(record.ms)}</b> · {record.runner} · speedrun.com, версия {record.version}</span>
+            {end !== null && <Delta ms={end - record.ms}/>}
+            <a href={record.url} target="_blank" rel="noreferrer">видео ↗</a>
+          </div>;
+        })}
 
-          {!isTauri() && upcomingZonedChoices.length > 0 && (
-            <div className="sim-zone-pills" role="group" aria-label="Симуляция входа в локацию">
-              <small>Вход в зону:</small>
-              {upcomingZonedChoices.map(choice => (
-                <button
-                  key={choice.stepIndex}
-                  type="button"
-                  className={choice.stepIndex === completedCount || choice.skipsBoss ? 'primary' : ''}
-                  title={`Симулировать запись Client.txt для «${choice.zone}»`}
-                  onClick={() => onGuard(() => call('simulate_zone', {zone: choice.zone}))}
-                >
-                  → {choice.zone}
-                  {choice.skipsBoss ? ' (авто-босс)' : ''}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        {detailView === 'steps' ? <div className="pace-table" role="table" aria-label="Этапы и время">
+          <div className="pace-row pace-row-head" role="row">
+            <span role="columnheader">Этап</span>
+            <span role="columnheader">Время этапа</span>
+            <span role="columnheader">С начала</span>
+          </div>
+          {detailActs.map(act => <React.Fragment key={act.id}>
+            {shownAct === 'all' && <div className="pace-group" role="row"><span role="cell">{act.label}</span></div>}
+            {sourceSteps.slice(act.startIndex, act.endIndex + 1).map((step, offset) => {
+              const index = act.startIndex + offset;
+              const row = paces[index];
+              const isCurrent = row.status === 'current';
+              return <div key={index} role="row" className="pace-row" data-status={row.status}>
+                <span role="cell" className="pace-step">
+                  <span className="pace-index">{row.status === 'done' ? '✓' : index + 1}</span>
+                  <StepKindIcon kind={classifyStepKind(step)} size={16}/>
+                  <span className="pace-name">
+                    <strong>{step.name}</strong>
+                    {step.zone && <small>{displayZone(step.zone)}</small>}
+                    {(isCurrent || (!active && !run?.finished)) && step.hint && <HudStepHint hint={step.hint}/>}
+                    <RewardChips items={stepRewards[index] ?? []} mode={guideMode} detailed={isCurrent || (guideMode === 'full' && !active)}/>
+                    <TrickList items={stepTricks[index] ?? []} mode={guideMode} detailed={isCurrent || !active}/>
+                  </span>
+                </span>
+                <span role="cell" className="pace-time">
+                  {row.segmentMs !== null ? <><span className="mono" data-live={isCurrent}>{short(row.segmentMs)}</span><Delta ms={isCurrent && row.targetSegmentMs !== null && row.segmentMs > row.targetSegmentMs ? row.segmentMs - row.targetSegmentMs : row.segmentDeltaMs}/></>
+                    : row.targetSegmentMs !== null ? <small className="mono">~{short(row.targetSegmentMs)}</small> : <small>—</small>}
+                </span>
+                <span role="cell" className="pace-time">
+                  {row.endMs !== null ? <><span className="mono">{short(row.endMs)}</span><Delta ms={row.endDeltaMs}/></>
+                    : row.targetEndMs !== null ? <small className="mono">план {short(row.targetEndMs)}</small> : <small>{step.zone ? 'авто' : 'авто по след. зоне'}</small>}
+                </span>
+              </div>;
+            })}
+          </React.Fragment>)}
+        </div> : <LocationList zones={zones} target={comparison?.run.locationTimes} currentZone={run?.running ? run.locationEntry?.zone : undefined}
+          acts={shownAct === 'all' ? undefined : shownAct} hasComparison={!!comparison}/>}
       </section>
 
-      {/* 4. Visual One-Click Route Presets (when not running) */}
-      <CampaignLocations run={locationRun} previous={previousLocations}
-        elapsed={locationRun === run && run?.running ? elapsed : undefined}/>
       {!active && (
         <section className="preset-grid-section">
           <div className="sectionhead">
-            <h2>Маршрут кампании 0.5.5</h2>
-            <small>Переключается в один клик · автосплиты настроены по зонам Client.txt</small>
+            <h2>Маршрут</h2>
+            <small>Выбери, что бежишь · сплиты ставятся сами по зонам из Client.txt</small>
           </div>
           <div className="route-preset-grid">
             {ROUTE_PRESETS.map(preset => {
               const isActivePreset = build === preset.build && steps.length === preset.steps.length;
               return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  aria-pressed={isActivePreset}
-                  className={`route-preset-card ${isActivePreset ? 'on' : ''}`}
-                  onClick={() => onGuard(() => selectPreset(preset))}
-                >
+                <button key={preset.id} type="button" aria-pressed={isActivePreset}
+                  className={`route-preset-card ${isActivePreset ? 'on' : ''}`} onClick={() => onGuard(() => selectPreset(preset))}>
                   <CurrencyIcon id={preset.icon} size={30} />
                   <span className="route-preset-body">
                     <strong>{preset.label}</strong>
@@ -488,70 +519,6 @@ export function CampaignTracker({
           </div>
         </section>
       )}
-
-      {/* 5. Visual Step Timeline */}
-      <section>
-        <div className="sectionhead">
-          <h2>
-            {effectiveActFilter === 'all'
-              ? 'Этапы маршрута'
-              : acts.find(a => a.id === effectiveActFilter)?.label ?? 'Этапы маршрута'}
-          </h2>
-          <small>
-            {visibleStepIndices.length} этапов · автопереход пропускает вехи боссов при входе в следующую зону
-          </small>
-        </div>
-
-        <div className="timeline-list">
-          {visibleStepIndices.map(idx => {
-            const s = sourceSteps[idx];
-            const isDone = run?.times[idx] !== undefined;
-            const isCurrent = active && idx === completedCount;
-            const kind = classifyStepKind(s);
-            const splitMs = run?.times[idx];
-            const bestMs = best?.times[idx];
-            const splitDelta =
-              splitMs !== undefined && bestMs !== undefined ? formatDelta(splitMs - bestMs) : null;
-
-            return (
-              <div
-                key={idx}
-                className={`step timeline-step ${isCurrent ? 'current' : ''} ${isDone ? 'done' : ''}`}
-              >
-                <span className="step-status-col">
-                  <span className="index">
-                    {isDone ? '✓' : String(idx + 1).padStart(2, '0')}
-                  </span>
-                  <StepKindIcon kind={kind} size={17} />
-                </span>
-
-                <div className="step-main-col">
-                  <div className="step-title-line">
-                    <strong>{s.name}</strong>
-                    {s.zone && <small className="mono step-zone-tag">{s.zone}</small>}
-                  </div>
-                  <HudStepHint hint={s.hint} />
-                </div>
-
-                <div className="step-time-col">
-                  {splitMs !== undefined ? (
-                    <>
-                      <span className="mono">{clock(splitMs)}</span>
-                      {splitDelta?.text && (
-                        <small className={`mono ${splitDelta.cls}`}>{splitDelta.text}</small>
-                      )}
-                    </>
-                  ) : (
-                    <small className="step-mode-label">
-                      {s.zone ? 'Авто' : 'Авто по след. зоне'}
-                    </small>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
 
       {/* 6. Clean Secondary Tools Drawer (keeps primary view zero-input & visual) */}
       <section className="secondary-tools">

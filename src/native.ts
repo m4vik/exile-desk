@@ -1,3 +1,4 @@
+import React from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {emit as tauriEmit, listen as tauriListen} from '@tauri-apps/api/event';
 import {getCurrentWindow} from '@tauri-apps/api/window';
@@ -462,3 +463,23 @@ export const forestDrill: Step[] = [
   {name: 'Дерево душ', zone: '', hint: 'Следуй вдоль светящихся корней к дереву. Отметь сплит после применения шипов.'},
   {name: 'Войти в The Grim Tangle', zone: 'The Grim Tangle', hint: 'Ищи скопления оранжевых грибов по пути к Grim Tangle.'},
 ];
+
+/** In the in-game overlay window, resizes the window to the popup so no invisible area blocks the game. */
+export function useOverlayFit(ref: React.RefObject<HTMLElement | null>): void {
+  React.useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || !isTauri() || !new URLSearchParams(location.search).has('overlay')) return;
+    let frame = 0;
+    const report = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const box = node.getBoundingClientRect();
+        void invoke('fit_overlay', {width: Math.ceil(box.width), height: Math.ceil(box.height)}).catch(() => {});
+      });
+    };
+    const observer = new ResizeObserver(report);
+    observer.observe(node);
+    report();
+    return () => {observer.disconnect(); cancelAnimationFrame(frame);};
+  }, [ref]);
+}

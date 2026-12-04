@@ -1,5 +1,8 @@
 use crate::err;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{
+    atomic::{AtomicIsize, Ordering},
+    Mutex,
+};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 static RETURN_FOCUS: AtomicIsize = AtomicIsize::new(0);
@@ -50,8 +53,52 @@ pub fn hide_overlay(window: &WebviewWindow) -> Result<isize, String> {
     Ok(if focused { previous } else { 0 })
 }
 
+/// Where a popup should appear: at the cursor for the in-game menus, centred for full panels.
+#[derive(Clone, Copy)]
+enum Anchor {
+    Cursor { x: i32, y: i32, centred: bool },
+    Centre,
+}
+
+static ANCHOR: Mutex<Option<(Anchor, PhysicalPosition<i32>, PhysicalSize<u32>)>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn cursor() -> Option<(i32, i32)> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut point = POINT { x: 0, y: 0 };
+    (unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y))
+}
+
+#[cfg(not(windows))]
+fn cursor() -> Option<(i32, i32)> {
+    None
+}
+
+/// Keeps the popup fully on the monitor: opens below-right of the cursor and flips
+/// to the other side when there is no room.
+fn position(anchor: Anchor, origin: PhysicalPosition<i32>, area: PhysicalSize<u32>, size: PhysicalSize<u32>, scale: f64) -> PhysicalPosition<i32> {
+    let (w, h) = (size.width as i32, size.height as i32);
+    let (aw, ah) = (area.width as i32, area.height as i32);
+    let gap = (6.0 * scale).round() as i32;
+    let (x, y) = match anchor {
+        Anchor::Centre => (origin.x + (aw - w) / 2, origin.y + (ah - h) / 2),
+        Anchor::Cursor { x, y, centred: true } => (x - w / 2, y - h / 2),
+        Anchor::Cursor { x, y, centred: false } => (
+            if x + gap + w <= origin.x + aw { x + gap } else { x - gap - w },
+            if y + gap + h <= origin.y + ah { y + gap } else { y - gap - h },
+        ),
+    };
+    PhysicalPosition::new(
+        x.clamp(origin.x, (origin.x + aw - w).max(origin.x)),
+        y.clamp(origin.y, (origin.y + ah - h).max(origin.y)),
+    )
+}
+
 fn place(window: &WebviewWindow, mode: &str, point: Option<(f64, f64)>) -> Result<(), String> {
-    let monitor = match point {
+    let popup = mode == "compact" || mode.starts_with("regex-");
+    let pointer = if popup { cursor() } else { None };
+    let probe = pointer.map(|(x, y)| (f64::from(x), f64::from(y))).or(point);
+    let monitor = match probe {
         Some((x, y)) => window.monitor_from_point(x, y).map_err(err)?,
         None => window.current_monitor().map_err(err)?,
     }
@@ -59,22 +106,50 @@ fn place(window: &WebviewWindow, mode: &str, point: Option<(f64, f64)>) -> Resul
     .ok_or("Монитор для оверлея недоступен")?;
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
+    // Popups start at their usual size; the page then reports its real size via fit_overlay.
     let (width, height) = match mode {
         "expand" => (1160.0, 780.0),
         "price" => (490.0, 540.0),
-        value if value.starts_with("regex-") => (440.0, 470.0),
-        _ => (392.0, 352.0),
+        "compact" => (316.0, 330.0),
+        value if value.starts_with("regex-") => (336.0, 300.0),
+        _ => (316.0, 330.0),
     };
     let size = PhysicalSize::new(
         ((width * scale).round() as u32).min(area.size.width.saturating_sub(24).max(1)),
         ((height * scale).round() as u32).min(area.size.height.saturating_sub(24).max(1)),
     );
+    let anchor = match pointer {
+        Some((x, y)) => Anchor::Cursor { x, y, centred: mode == "compact" },
+        None => Anchor::Centre,
+    };
+    *ANCHOR.lock().map_err(err)? = Some((anchor, area.position, area.size));
     window.set_size(size).map_err(err)?;
     window
-        .set_position(PhysicalPosition::new(
-            area.position.x + ((area.size.width - size.width) / 2) as i32,
-            area.position.y + ((area.size.height - size.height) / 2) as i32,
-        ))
+        .set_position(position(anchor, area.position, area.size, size, scale))
+        .map_err(err)
+}
+
+/// Shrinks or grows the overlay to the popup the page is showing, keeping it next to
+/// the cursor it was opened at.
+#[tauri::command]
+pub fn fit_overlay(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    if window.label() != "overlay" || !(1.0..=4000.0).contains(&width) || !(1.0..=4000.0).contains(&height) {
+        return Ok(());
+    }
+    let Some((anchor, origin, area)) = *ANCHOR.lock().map_err(err)? else {
+        return Ok(());
+    };
+    let scale = window.scale_factor().map_err(err)?;
+    let size = PhysicalSize::new(
+        ((width * scale).ceil() as u32).min(area.width.max(1)),
+        ((height * scale).ceil() as u32).min(area.height.max(1)),
+    );
+    if window.inner_size().map_err(err)? == size {
+        return Ok(());
+    }
+    window.set_size(size).map_err(err)?;
+    window
+        .set_position(position(anchor, origin, area, size, scale))
         .map_err(err)
 }
 

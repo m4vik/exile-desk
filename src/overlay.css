@@ -1,0 +1,185 @@
+/* In-game popups: launcher and regex menu. The overlay window is sized to the panel,
+   so the panel itself is the only visible surface — one quiet edge, no inner frames. */
+
+kbd {
+  font: 600 11px/1 var(--mono);
+  color: #c9d4cf;
+  background: #ffffff0f;
+  border: 1px solid #ffffff1a;
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+
+.ov-panel {
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  background: #101513f5;
+  border: 1px solid #ffffff1c;
+  border-radius: 10px;
+  color: #edf2ef;
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.ov-panel button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  border-radius: 6px;
+  font-weight: 500;
+  transition: background-color 80ms ease-out;
+}
+.ov-panel button:hover { background: #ffffff0d; }
+.ov-panel button:focus-visible { outline: none; background: #b6e7ae1f; box-shadow: inset 2px 0 0 var(--mint); }
+.ov-panel small { font-size: 11.5px; color: #93a19b; }
+
+.ov-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 2px 4px 6px;
+  color: #93a19b;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.ov-title .currency-icon { width: 16px; height: 16px; }
+.ov-title > span { margin-inline-end: auto; }
+.ov-panel .ov-close { padding: 3px 6px; font: 600 10.5px/1 var(--mono); color: #93a19b; }
+
+.ov-label {
+  padding: 8px 8px 3px;
+  color: #93a19b;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* Launcher */
+.launcher { width: 300px; }
+.launcher-actions { display: grid; gap: 1px; }
+.launcher-actions button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 8px;
+  text-align: left;
+  white-space: normal;
+}
+.launcher-actions span { display: grid; gap: 1px; }
+.launcher-actions strong { font-weight: 650; }
+.launcher-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; }
+.launcher-grid button {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 8px 2px 7px;
+  font-size: 11.5px;
+  color: #c9d4cf;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+}
+.launcher-grid button:hover, .launcher-grid button:focus-visible { color: #edf2ef; }
+.launcher-grid .currency-icon { width: 22px; height: 22px; }
+.launcher-more { height: 22px; font-size: 18px; line-height: 20px; color: #93a19b; }
+
+/* Regex popup */
+.rxo { width: 320px; }
+.rxo-bar { display: flex; align-items: center; gap: 4px; padding: 0 0 4px 4px; border-bottom: 1px solid #ffffff12; margin-bottom: 2px; }
+.rxo-bar > .currency-icon { width: 18px; height: 18px; margin: 0 2px; }
+.ov-panel .rxo-search {
+  flex: 1;
+  border: 0;
+  background: transparent;
+  padding: 8px 4px;
+  font-size: 13.5px;
+  color: #edf2ef;
+}
+.rxo-search::placeholder { color: #7f8d87; }
+.rxo-search:focus-visible { outline: none; }
+.ov-panel .rxo-crumb {
+  display: inline-flex;
+  gap: 5px;
+  padding: 4px 8px 4px 6px;
+  background: #ffffff0f;
+  font-weight: 600;
+  font-size: 12.5px;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rxo-crumb span { color: #93a19b; }
+.rxo-editing { flex: 1; padding: 8px 4px; font-weight: 600; }
+.ov-panel .rxo-icon { padding: 5px 7px; color: #93a19b; font-size: 14px; line-height: 1; }
+.ov-panel .rxo-icon:hover { color: #edf2ef; }
+.ov-panel .rxo-icon[aria-pressed='true'] { color: var(--mint); }
+
+.rxo-list { display: grid; gap: 1px; max-height: 360px; overflow-y: auto; scrollbar-width: thin; }
+
+.rxo-folder {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 9px;
+  align-items: center;
+  padding: 7px 8px;
+  text-align: left;
+}
+.rxo-folder .currency-icon { width: 20px; height: 20px; }
+.rxo-folder strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.rxo-folder small { font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
+
+.rxo-row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-radius: 6px; }
+.rxo-row:hover { background: #ffffff0a; }
+.ov-panel .rxo-row > button:first-child {
+  display: grid;
+  gap: 2px;
+  justify-items: start;
+  padding: 7px 8px;
+  text-align: left;
+  white-space: normal;
+  min-width: 0;
+}
+.ov-panel .rxo-row > button:first-child:hover { background: transparent; }
+.rxo-row strong { font-weight: 600; }
+.rxo-row.quick strong::after { content: ' ★'; color: var(--mint); font-size: 11px; }
+.rxo-row code {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  background: none;
+  font-size: 11.5px;
+  color: #93a19b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rxo-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.rxo-row > kbd { margin-inline-end: 6px; }
+.rxo-folder-name { font-size: 10.5px; color: #7f8d87; }
+/* Secondary actions appear only for the row being hovered or focused. */
+.rxo-row-tools { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: none; gap: 1px;
+  background: #1a211e; border-radius: 6px; }
+.rxo-row:hover .rxo-row-tools, .rxo-row:focus-within .rxo-row-tools { display: flex; }
+
+.rxo-empty { margin: 0; padding: 18px 8px; text-align: center; color: #93a19b; font-size: 12.5px; line-height: 1.5; }
+.rxo-hint {
+  display: flex;
+  gap: 12px;
+  padding: 6px 6px 1px;
+  border-top: 1px solid #ffffff12;
+  margin-top: 2px;
+  color: #7f8d87;
+  font-size: 11px;
+}
+.rxo-hint span { display: inline-flex; align-items: center; gap: 4px; }
+.rxo-hint kbd { font-size: 10px; padding: 1px 4px; }
+.rxo-error { color: var(--danger); padding: 4px 6px; }
+.rxo .regex-bulk-row { border-color: #ffffff1a; }
+
+/* Browser preview of the popups (no real overlay window there). */
+.wheel-preview { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: #0007; }

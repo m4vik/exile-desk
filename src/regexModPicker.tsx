@@ -5,9 +5,9 @@ import catalog from './poe2Catalog.json';
 
 const groups = {'Карты':'waystones', 'Таблетки':'tablets', 'Реликвии':'relics'} as const;
 const modes = [
-  {mode:'required', label:'Обязательный', glyph:'✓'},
-  {mode:'any', label:'Один из вариантов', glyph:'ИЛИ'},
-  {mode:'exclude', label:'Исключить', glyph:'−'},
+  {mode:'required', label:'Обязательный', glyph:'Нужен'},
+  {mode:'any', label:'Один из вариантов', glyph:'Любой'},
+  {mode:'exclude', label:'Исключить', glyph:'Без'},
 ] as const;
 
 export function RegexModPicker({draft, onChange}: {draft: RegexEntry; onChange: (entry: RegexEntry) => void}) {
@@ -29,9 +29,9 @@ export function RegexModPicker({draft, onChange}: {draft: RegexEntry; onChange: 
       </button>)}
     </div>}
     {group && <details>
-      <summary>Добавить моды</summary>
-      <small>✓ нужен каждый выбранный мод · ИЛИ подходит любой из группы · − исключает мод</small>
-      <input aria-label="Найти мод для regex" placeholder="Найти мод по английскому названию" value={filter}
+      <summary>Добавить моды к строке</summary>
+      <small>Нужен — обязательно на предмете · Любой — хватит одного из отмеченных · Без — исключить</small>
+      <input aria-label="Найти мод для regex" placeholder="Найти мод по английскому тексту" value={filter}
         onChange={event => setFilter(event.target.value)}/>
       <div className="regex-mod-rows">
         {mods.slice(0,40).map(mod => <div key={mod.text}>
