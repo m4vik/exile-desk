@@ -292,6 +292,15 @@ fn write_clipboard(app: &AppHandle, query: &str) -> Result<u32, String> {
 
 #[cfg(windows)]
 fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
+    let result = send_paste(target, sequence);
+    if let Err(message) = &result {
+        paste_log(&format!("failed: {message}"));
+    }
+    result
+}
+
+#[cfg(windows)]
+fn send_paste(target: isize, sequence: u32) -> Result<(), String> {
     use std::{
         mem::{size_of, zeroed},
         thread,
@@ -307,8 +316,9 @@ fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
         },
         UI::{
             Input::KeyboardAndMouse::{
-                GetAsyncKeyState, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-                VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+                GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
+                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VK_CONTROL, VK_DELETE,
+                VK_LBUTTON, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
             },
             WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId},
         },
@@ -360,7 +370,7 @@ fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
         {
             return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
         }
-        let modifiers = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
+        let modifiers = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_LBUTTON];
         let held = || {
             modifiers
                 .iter()
@@ -381,28 +391,107 @@ fn paste_from_clipboard(target: isize, sequence: u32) -> Result<(), String> {
         {
             return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
         }
-        let input = |key, flags| {
+        // Same keystrokes as Exile-UI (AHK `SendInput ^{f}`, Sleep 100, `{DEL}^{v}{Enter}`) and Awakened PoE
+        // Trade (uiohook keyTap). Both send the hardware scan code with every key; PoE ignores events whose
+        // scan code is 0, which is what a bare virtual-key SendInput produces.
+        let input = |key: u16, up: bool| {
             let mut value: INPUT = zeroed();
             value.r#type = INPUT_KEYBOARD;
+            let extended = key == VK_DELETE;
             value.Anonymous.ki = KEYBDINPUT {
                 wVk: key,
-                dwFlags: flags,
+                wScan: MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) as u16,
+                dwFlags: (if up { KEYEVENTF_KEYUP } else { 0 })
+                    | (if extended { KEYEVENTF_EXTENDEDKEY } else { 0 }),
                 ..zeroed()
             };
             value
         };
-        for key in [0x46, 0x41, 0x56] { // Ctrl+F, Ctrl+A, Ctrl+V
-            if GetForegroundWindow() as isize != target || held() || GetClipboardSequenceNumber() != sequence {
-                return Err("Вставка прервана: изменился фокус, буфер или состояние клавиатуры.".into());
+        let send = |keys: &[INPUT]| -> Result<(), String> {
+            if GetForegroundWindow() as isize != target || GetClipboardSequenceNumber() != sequence {
+                return Err("Вставка прервана: игра потеряла фокус или буфер обмена изменился.".into());
             }
-            let keys = [input(VK_CONTROL, 0), input(key, 0), input(key, KEYEVENTF_KEYUP), input(VK_CONTROL, KEYEVENTF_KEYUP)];
-            if SendInput(keys.len() as u32, keys.as_ptr(), size_of::<INPUT>() as i32) != keys.len() as u32 {
-                return Err("Regex скопирован. Вставь его в поле поиска через Ctrl+V.".into());
+            for key in keys {
+                if SendInput(1, key, size_of::<INPUT>() as i32) != 1 {
+                    return Err("Windows не дал отправить нажатия. Regex в буфере, вставь через Ctrl+V.".into());
+                }
+                thread::sleep(Duration::from_millis(8));
             }
-            if key != 0x56 { thread::sleep(Duration::from_millis(60)); }
+            Ok(())
+        };
+        let chord = |key: u16| [input(VK_CONTROL, false), input(key, false), input(key, true), input(VK_CONTROL, true)];
+        const VK_F: u16 = 0x46;
+        const VK_V: u16 = 0x56;
+        paste_log(&format!("target {target:#x}: Ctrl+F"));
+        send(&chord(VK_F))?;
+        thread::sleep(Duration::from_millis(100));
+        paste_log("Delete, Ctrl+V, Enter");
+        send(&[input(VK_DELETE, false), input(VK_DELETE, true)])?;
+        send(&chord(VK_V))?;
+        send(&[input(VK_RETURN, false), input(VK_RETURN, true)])?;
+        if game_is_elevated(pid) {
+            paste_log("game runs elevated, input is blocked by UIPI");
+            return Err("PoE 2 запущена от администратора, и Windows блокирует нажатия из Exile Desk. Запусти Exile Desk тоже от администратора.".into());
         }
+        paste_log("sent");
     }
     Ok(())
+}
+
+/// Appends a line to %TEMP%\exile-desk-paste.log so a failed in-game paste can be diagnosed.
+fn paste_log(line: &str) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("exile-desk-paste.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default();
+        let _ = writeln!(file, "{now} {line}");
+    }
+}
+
+/// True when the game runs with a higher integrity level than us: Windows then drops our SendInput silently.
+#[cfg(windows)]
+fn game_is_elevated(pid: u32) -> bool {
+    use std::mem::size_of;
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
+        System::Threading::{
+            GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    };
+    unsafe fn elevated(process: HANDLE) -> Option<bool> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut value = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut size = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut value as *mut TOKEN_ELEVATION).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        );
+        CloseHandle(token);
+        (ok != 0).then_some(value.TokenIsElevated != 0)
+    }
+    unsafe {
+        if elevated(GetCurrentProcess()).unwrap_or(false) {
+            return false;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let game = elevated(process);
+        CloseHandle(process);
+        // A medium-integrity process cannot open an elevated process's token, so a refusal means elevated.
+        game.unwrap_or(true)
+    }
 }
 
 #[cfg(not(windows))]
