@@ -345,51 +345,46 @@ fn send_paste(target: isize, sequence: u32) -> Result<(), String> {
             return Err(NO_FOCUS.into());
         }
         thread::sleep(Duration::from_millis(80));
+        // Identify the window. Like Exile-UI (ahk_group by exe) and Awakened PoE Trade (by title), accept either
+        // signal; the process path may be unreadable, so it is not required.
         let mut pid = 0;
         GetWindowThreadProcessId(target as _, &mut pid);
+        let mut path = String::new();
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
+        if !process.is_null() {
+            let mut buffer = [0u16; 1024];
+            let mut length = buffer.len() as u32;
+            if QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut length) != 0 {
+                path = String::from_utf16_lossy(&buffer[..length as usize]).to_ascii_lowercase();
+            }
+            CloseHandle(process);
         }
-        let mut path = [0u16; 1024];
-        let mut length = path.len() as u32;
-        let found = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length);
-        CloseHandle(process);
-        if found == 0 {
-            return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
-        }
-        let path = String::from_utf16_lossy(&path[..length as usize]).to_ascii_lowercase();
-        let executable = path.rsplit('\\').next().unwrap_or_default();
+        let executable = path.rsplit('\\').next().unwrap_or_default().to_owned();
         let mut title = [0u16; 128];
         let length = GetWindowTextW(target as _, title.as_mut_ptr(), title.len() as i32).max(0);
         let title = String::from_utf16_lossy(&title[..length as usize]);
-        if !executable.starts_with("pathofexile")
-            || !(title.starts_with("Path of Exile 2")
-                || executable.starts_with("pathofexile2")
-                || path.contains("\\path of exile 2\\"))
-        {
-            return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
+        paste_log(&format!("target {target:#x} pid {pid} exe '{executable}' title '{title}'"));
+        if !executable.starts_with("pathofexile") && !title.starts_with("Path of Exile") {
+            return Err(format!(
+                "Вставка отменена: активное окно не PoE 2 ({}). Regex в буфере, вставь через Ctrl+V.",
+                if title.is_empty() { executable.as_str() } else { title.as_str() }
+            ));
         }
+        // Wait for the user to let go of the hotkey and the mouse (Exile-UI: KeyWait LButton). Anything still
+        // held after that is released by us, the way AHK's SendInput does, instead of cancelling the paste.
         let modifiers = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_LBUTTON];
-        let held = || {
-            modifiers
-                .iter()
-                .any(|key| GetAsyncKeyState(i32::from(*key)) < 0)
+        let held = || -> Vec<u16> {
+            modifiers.iter().copied().filter(|key| GetAsyncKeyState(i32::from(*key)) < 0).collect()
         };
-        for _ in 0..30 {
-            if !held() {
+        for _ in 0..50 {
+            if held().is_empty() {
                 break;
-            }
-            if GetForegroundWindow() as isize != target {
-                return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
             }
             thread::sleep(Duration::from_millis(10));
         }
-        if held()
-            || GetForegroundWindow() as isize != target
-            || GetClipboardSequenceNumber() != sequence
-        {
-            return Err("Вставка отменена: активное окно не PoE 2 или клавиши ещё зажаты. Regex в буфере, вставь через Ctrl+V.".into());
+        let still = held();
+        if GetClipboardSequenceNumber() != sequence {
+            paste_log("clipboard changed by another program after we wrote it");
         }
         // Same keystrokes as Exile-UI (AHK `SendInput ^{f}`, Sleep 100, `{DEL}^{v}{Enter}`) and Awakened PoE
         // Trade (uiohook keyTap). Both send the hardware scan code with every key; PoE ignores events whose
@@ -408,8 +403,8 @@ fn send_paste(target: isize, sequence: u32) -> Result<(), String> {
             value
         };
         let send = |keys: &[INPUT]| -> Result<(), String> {
-            if GetForegroundWindow() as isize != target || GetClipboardSequenceNumber() != sequence {
-                return Err("Вставка прервана: игра потеряла фокус или буфер обмена изменился.".into());
+            if GetForegroundWindow() as isize != target {
+                return Err("Вставка прервана: игра потеряла фокус. Regex в буфере, вставь через Ctrl+V.".into());
             }
             for key in keys {
                 if SendInput(1, key, size_of::<INPUT>() as i32) != 1 {
@@ -422,7 +417,12 @@ fn send_paste(target: isize, sequence: u32) -> Result<(), String> {
         let chord = |key: u16| [input(VK_CONTROL, false), input(key, false), input(key, true), input(VK_CONTROL, true)];
         const VK_F: u16 = 0x46;
         const VK_V: u16 = 0x56;
-        paste_log(&format!("target {target:#x}: Ctrl+F"));
+        let released: Vec<INPUT> = still.iter().filter(|key| **key != VK_LBUTTON).map(|key| input(*key, true)).collect();
+        if !still.is_empty() {
+            paste_log(&format!("still held {still:?}, releasing keyboard modifiers"));
+            send(&released)?;
+        }
+        paste_log("Ctrl+F");
         send(&chord(VK_F))?;
         thread::sleep(Duration::from_millis(100));
         paste_log("Delete, Ctrl+V, Enter");
