@@ -1,5 +1,7 @@
+import {RandomGemPlan} from './randomGemPlan';
 import React, {useState} from 'react';
 import {applyCampaignStarter, campaignStarters} from '../shared/campaignStarters';
+import {iceNovaBuildFilename, iceNovaStages, iceNovaTreeUrl} from '../shared/iceNovaLeveling';
 import type {Step} from './native';
 
 export function CampaignPrep() {
@@ -71,6 +73,31 @@ export function StarterHints({steps, onApply, editing}: {
       </div>
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
+      {starter.id === 'ice-nova-stormweaver' && <IceNovaLeveling />}
     </details>
+  </section>;
+}
+
+function IceNovaLeveling() {
+  const [stageIndex, setStageIndex] = useState(0);
+  const stage = iceNovaStages[stageIndex];
+
+  return <section>
+    <h3>Прокачка Ice Nova Stormweaver</h3>
+    <label>
+      Этап кампании
+      <select value={stageIndex} onChange={event => setStageIndex(Number(event.target.value))}>
+        {iceNovaStages.map((entry, index) => <option key={entry.title} value={index}>{entry.title}</option>)}
+      </select>
+    </label>
+    <p><strong>{stage.summary}</strong></p>
+    <RandomGemPlan key={stageIndex} build="ice-nova-guide" act={['act1', 'act2', 'act3', 'act4', 'interlude'][stageIndex]} />
+    <ol>{stage.actions.map(action => <li key={action}>{action}</li>)}</ol>
+    <p><strong>Дерево.</strong> {stage.tree}</p>
+    <div className="actions">
+      <a className="link-btn" href={iceNovaTreeUrl} target="_blank" rel="noopener noreferrer">Порядок узлов ↗</a>
+      <a className="link-btn" href={import.meta.env.BASE_URL + iceNovaBuildFilename} download={iceNovaBuildFilename}>Скачать .build для PoE 2</a>
+    </div>
+    <p className="muted">Положи файл в <code>Documents\My Games\Path of Exile 2\BuildPlanner</code>, затем выбери его в меню Build Planner на дереве (P). В файле для узлов заданы диапазоны уровней. Ранние узлы остаются в плане; порядок вложения указан в подсказке при наведении.</p>
   </section>;
 }

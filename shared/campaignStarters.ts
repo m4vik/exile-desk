@@ -1,5 +1,6 @@
 import {splitStepHint} from './pobBuild.ts';
 import {zoneMatches} from './campaignZoneMatch.ts';
+import {iceNovaGuideUrl} from './iceNovaLeveling.ts';
 
 type Checkpoint = {after?: string; before: string; tip: string};
 
@@ -23,6 +24,27 @@ export const campaignStarters: Starter[] = [
       {after: 'Clearfell Encampment', before: 'Ogham Village', tip: 'С 11-го уровня проверь Warden Bow. Редкую валюту придержи до Recurve Bow с 16-го уровня.'},
       {after: 'The Ardura Caravan', before: "Traitor's Passage", tip: 'Если уже 16-й уровень, проверь Recurve Bow у торговца. При сравнении луков смотри общий урон в секунду.'},
       {after: 'Ziggurat Encampment', before: 'Jungle Ruins', tip: 'С 31-го уровня переходи на Ice Shot. До этого продолжай с Lightning Arrow и Lightning Rod.'},
+    ],
+  },
+  {
+    id: 'ice-nova-stormweaver',
+    title: 'Ice Nova Stormweaver',
+    author: 'Lexyu',
+    url: iceNovaGuideUrl,
+    checkpoints: [
+      {before: 'Clearfell Encampment', tip: 'Возьми Spark на берегу. Первый Uncut Skill ур. 1 от Renly — в Frost Bomb.'},
+      {after: 'Clearfell Encampment', before: 'Clearfell', tip: 'Найди камень для Contagion в Mysterious Campsite. Первый Uncut Skill ур. 3 оставь для Essence Drain.'},
+      {after: 'The Grelwood', before: 'The Red Vale', tip: 'Controlled Destruction → Spark, позже Volcano. Unleash и Magnified Area I → Contagion. Для Volcano придержи следующий Uncut Skill ур. 3–4.'},
+      {after: 'Freythorn', before: 'Hunting Grounds', tip: 'После King in the Mists используй +30 Spirit и поставь Arctic Armour.'},
+      {after: 'The Manor Ramparts', before: 'Ogham Manor', tip: 'Если уже ур. 14, забери Uncut Skill ур. 5 за Executioner: Ember Fusillade вместо Volcano, Controlled Destruction перенеси. Иначе оставь Volcano на Geonor.'},
+      {before: 'Vastiri Outskirts', tip: 'В акте 2 возьми Ember Fusillade и Orb of Storms. Прибереги камни для Snap и Ice Nova, пока чисти через Contagion + Essence Drain.'},
+      {after: 'Vastiri Outskirts', before: 'The Ardura Caravan', tip: 'Когда готовы Nova и Snap: Unleash из Contagion → Orb of Storms (+ Overabundance I), Magnified Area I → Snap. Второй Overabundance I ставь в Frost Bomb вместе со Spell Echo.'},
+      {before: "Traitor's Passage", tip: 'Balbala даёт Djinn Barya. После Sekhemas бери Refracted Infusion. Первый Lesser Jeweller’s Orb — в Ice Nova.'},
+      {before: 'Dreadnought', tip: 'На Jamanra: Orb of Storms → Frost Bomb → Ember Fusillade с Multishot II. С ур. 22 добавь Mana Tempest на бурст.'},
+      {before: 'Chimeral Wetlands', tip: 'Забери Ultimatum у Xyclucian. С ур. 31 и после Trial of Chaos бери Frost Wall. До испытания оставь Ember Fusillade, затем перенеси Considered Casting в Wall.'},
+      {after: 'The Azak Bog', before: 'Ziggurat Encampment', tip: 'После Ignagduk при 60 Spirit: Arctic Armour → Blasphemy + Elemental Weakness. Когда возьмёшь Secrets of the Orb, Frost Bomb: Spell Echo → Spell Cascade.'},
+      {before: 'Kingsmarch', tip: 'В акте 4 заполни открытые сокеты. Cooldown Recovery II → Frost Bomb, Efficiency II → Mana Tempest. Первый Greater Jeweller’s Orb — в Ice Nova.'},
+      {after: 'Kriar Village', before: 'Glacial Tarn', tip: 'После Lythara и Gemcrust Skull при 100 Spirit добавь Siphon Elements + Clarity I к Blasphemy.'},
     ],
   },
   {

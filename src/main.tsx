@@ -1,3 +1,4 @@
+import {MiniGuide} from './miniGuide';
 import {FarmStrategies} from './farmStrategies';
 import {CampaignLevel} from './campaignLevel';
 import {CampaignRewardHint} from './campaignRewardHint';
@@ -13,7 +14,7 @@ import {StepKindIcon} from './gameIcons';
 import {HotkeySettings, shortcutLabel, type Bindings} from './hotkeys';
 import {FloatingHudPreview} from './hudOverlay';
 import {HudPresets} from './hudPresets';
-import {HudStepHint} from './hudStepHint';
+import {HudStepHint, SkillPlan} from './hudStepHint';
 import {Instilling} from './instilling';
 import {LootFilter} from './lootFilter';
 import {MarketPage} from './market';
@@ -41,7 +42,9 @@ import {Items, Library, Notes} from './tools';
 import './style.css';
 import './overlay.css';
 
-const hudMode = new URLSearchParams(location.search).has('hud');
+const guideMode = new URLSearchParams(location.search).has('guide');
+const skillsMode = new URLSearchParams(location.search).has('skills');
+const hudMode = guideMode || skillsMode || new URLSearchParams(location.search).has('hud');
 const overlayWindow = new URLSearchParams(location.search).has('overlay');
 if (hudMode || overlayWindow) document.documentElement.dataset.window = 'overlay';
 if (hudMode) document.documentElement.dataset.hud = '1';
@@ -372,6 +375,15 @@ function App() {
     setSteps(nextSteps);
   }
 
+  function panel(label:'guide'|'skills'|'hud'){
+    if(isTauri())guard(()=>call('toggle_panel',{label}));
+    else if(label==='hud')showHud(snap?.hudVisible?'hide':'view');
+    else window.open('?hud&'+label,'exile-'+label,'popup,width='+(label==='guide'?306:1160)+',height='+(label==='guide'?220:660));
+  }
+  if(guideMode)return <div className="hud mini-guide" ref={hudRoot} onMouseDown={e=>{
+    if(snap?.edit && e.button===0 && !(e.target as HTMLElement).closest('button'))startWindowDrag();
+  }}><MiniGuide steps={run?.steps.length&&!run.finished?run.steps:steps} defaults={FULL_CAMPAIGN_STEPS} index={run?.times.length??0} observed={snap?.zone??''} finished={!!run?.finished} logStatus={!snap?'Connecting…':snap.logError?'Cannot read Client.txt · check its path':!snap.log?'Connect Client.txt in settings':!snap.zone?'Waiting for a zone in Client.txt':undefined} onSplit={run?.running?()=>act('split'):undefined}/>{error&&<small role="alert">{error}</small>}</div>;
+  if (skillsMode) return <div ref={hudRoot} className="hud skills-window" style={{width:Math.min(1160,window.screen.availWidth)}} onMouseDown={e=>snap?.edit && !(e.target as HTMLElement).closest("button,select,summary,option,label") && startWindowDrag()}><SkillPlan run={run}/></div>;
   if (hudMode) {
     const totalSteps = run?.steps.length ?? 0;
     const doneSteps = run?.times.length ?? 0;
@@ -405,14 +417,15 @@ function App() {
           <strong>{current?.name || (run?.finished ? 'Финиш' : 'Ожидание входа в зону')}</strong>
         </div>
         <CampaignLevel zone={snap?.zone} edit={!!snap?.edit}/><CampaignRewardHint zone={snap?.zone || (run ? stepLocations(run.steps)[run.times.length] : undefined)} />
-        <HudStepHint hint={current?.hint} />
+        <HudStepHint run={run} hint={current?.hint} />
         {nextStep && !run?.finished && (
           <div className="hud-next-line">
             <span>Далее →</span>
             <span>{nextStep.name}</span>
           </div>
         )}
-        {snap?.edit && <HudPresets onLock={() => showHud('view')} />}
+        <div className="hud-panel-tools"><button onClick={()=>panel('guide')}>Mini guide</button><button onClick={()=>panel('skills')}>Gem plan</button></div>
+        <HudPresets editing={!!snap?.edit} onLock={() => showHud('view')} />
         {error && <span>{error}</span>}
       </div>
     );
@@ -501,9 +514,9 @@ function App() {
               ) : (
                 <button onClick={() => overlayLayout('toggle')}>Игровой оверлей</button>
               )}
-              <button onClick={() => showHud(snap?.hudVisible && !isTauri() ? 'hide' : 'view')}>
-                {snap?.hudVisible && !isTauri() ? 'Скрыть HUD' : 'Открыть HUD'}
-              </button>
+              <button onClick={()=>panel('guide')}>Мини-гид</button>
+              <button onClick={()=>panel('hud')}>HUD таймера</button>
+              <button onClick={()=>panel('skills')}>Связки</button>
             </div>
           </header>
 

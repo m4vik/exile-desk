@@ -153,7 +153,7 @@ fn place(window: &WebviewWindow, mode: &str, point: Option<(f64, f64)>) -> Resul
 /// where the player put it; the HUD only moves up if it would otherwise leave the screen.
 #[tauri::command]
 pub fn fit_hud(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
-    if window.label() != "hud" || !(1.0..=4000.0).contains(&width) || !(1.0..=4000.0).contains(&height) {
+    if !matches!(window.label(),"hud"|"skills"|"guide") || !(1.0..=4000.0).contains(&width) || !(1.0..=4000.0).contains(&height) {
         return Ok(());
     }
     let monitor = window
@@ -171,10 +171,12 @@ pub fn fit_hud(window: WebviewWindow, width: f64, height: f64) -> Result<(), Str
         window.set_size(size).map_err(err)?;
     }
     let position = window.outer_position().map_err(err)?;
+    let right = area.position.x + area.size.width as i32;
     let bottom = area.position.y + area.size.height as i32;
-    if position.y + size.height as i32 > bottom {
-        let y = (bottom - size.height as i32).max(area.position.y);
-        window.set_position(PhysicalPosition::new(position.x, y)).map_err(err)?;
+    let x = position.x.clamp(area.position.x, right - size.width as i32);
+    let y = position.y.clamp(area.position.y, bottom - size.height as i32);
+    if x != position.x || y != position.y {
+        window.set_position(PhysicalPosition::new(x, y)).map_err(err)?;
     }
     Ok(())
 }

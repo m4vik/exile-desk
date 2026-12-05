@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $candidates = @(
+    (Join-Path $PSScriptRoot 'src-tauri\target\installer\x86_64-pc-windows-msvc\release\exile-desk.exe')
     (Join-Path $PSScriptRoot 'src-tauri\target\release\exile-desk.exe')
     (Join-Path $PSScriptRoot 'src-tauri\target\preview\release\exile-desk.exe')
 )

@@ -31,6 +31,7 @@ export type RouteStepLike = {
   name: string;
   zone: string;
   hint: string;
+  pobActions?:import('./gemProgress.ts').GemAction[];
 };
 
 function attr(tag: string, name: string): string | null {
@@ -181,10 +182,11 @@ export function splitStepHint(hint: string) {
 }
 
 export function stripPobHints<T extends RouteStepLike>(steps: T[]): T[] {
-  return steps.map(s => ({
-    ...s,
-    hint: splitStepHint(s.hint).route,
-  }));
+  return steps.map(s => {
+    const clean = {...s, hint: splitStepHint(s.hint).route};
+    delete clean.pobActions;
+    return clean;
+  });
 }
 
 export function distributeBuildHints<T extends RouteStepLike>(steps: T[], profile: PobBuildProfile): {
@@ -192,7 +194,7 @@ export function distributeBuildHints<T extends RouteStepLike>(steps: T[], profil
   assignedByAct: Record<number, string[]>;
   unassignedGems: string[];
 } {
-  const cleaned = stripPobHints(steps);
+  const cleaned: T[] = stripPobHints(steps);
   const assignedIndices = new Map<number, number>();
   const townAct = (step: T) => step.zone.toLowerCase().split('|').map(zone => TOWN_ACTS[zone.trim()]).find(Number.isInteger);
   cleaned.forEach((step, index) => {
@@ -215,6 +217,13 @@ export function distributeBuildHints<T extends RouteStepLike>(steps: T[], profil
 
   for (const [act, index] of assignedIndices) {
     const gems = assignedByAct[act];
+    for(const group of profile.skillGroups.filter(g=>g.enabled)){
+      const main=group.gems.find(g=>g.enabled&&!g.isSupport);
+      if(!main)continue;
+      for(const g of group.gems.filter(g=>g.enabled&&Math.max(main.requiredAct,g.requiredAct)===act)){
+        (cleaned[index].pobActions??=[]).push({source:'???? PoB2',kind:g.isSupport?'Support':'Skill',gem:g.name,target:g.isSupport?main.name:undefined});
+      }
+    }
     if (gems?.length) cleaned[index].hint += HINT_MARKER + gems.join(', ');
   }
 

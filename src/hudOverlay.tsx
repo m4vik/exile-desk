@@ -5,7 +5,7 @@ import {classifyStepKind, detectStepAct, ACT_META} from '../shared/campaignTrack
 import {displayZone} from './actOneRoute';
 import {StepKindIcon} from './gameIcons';
 import {HudPresets} from './hudPresets';
-import {HudStepHint} from './hudStepHint';
+import {HudStepHint, SkillPlan} from './hudStepHint';
 import {clock, type Run, type Step} from './native';
 
 export function FloatingHudPreview({
@@ -33,11 +33,12 @@ export function FloatingHudPreview({
   onClose: () => void;
   onSimulateZone: (zone: string) => void;
 }) {
+  const [skills,showSkills]=useState(false);
   const [pos, setPos] = useState({x: 24, y: 24});
   const [dragging, setDragging] = useState<{startX: number; startY: number; origX: number; origY: number} | null>(null);
 
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    if ((e.target as HTMLElement).closest('button,select,input,label,.hud-presets')) return;
+    if (!edit || (e.target as HTMLElement).closest('button,select,input,label,.hud-presets')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging({startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y});
   }
@@ -62,7 +63,7 @@ export function FloatingHudPreview({
   const simTarget = current?.zone || nextStep?.zone || '';
 
   return (
-    <div
+    <>{skills && <aside className="skills-preview"><SkillPlan run={run}/></aside>}<div
       className="hud hud-floating"
       style={{right: pos.x, bottom: pos.y}}
       onPointerDown={onPointerDown}
@@ -91,7 +92,7 @@ export function FloatingHudPreview({
       </div>
 
       <CampaignRewardHint zone={zone || (run ? stepLocations(run.steps)[run.times.length] : undefined)} />
-        <HudStepHint hint={current?.hint} />
+        <HudStepHint run={run} hint={current?.hint} />
 
       {nextStep && !run?.finished && (
         <div className="hud-next-line">
@@ -118,7 +119,7 @@ export function FloatingHudPreview({
           ×
         </button>
       </div>
-      {edit && <HudPresets onLock={onToggleEdit} />}
-    </div>
+      <button onClick={()=>showSkills(!skills)}>Связки</button>{edit && <HudPresets onLock={onToggleEdit} />}
+    </div></>
   );
 }

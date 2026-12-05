@@ -16,7 +16,7 @@ mod zones;
 mod widescreen;
 
 #[derive(Default,Clone,Serialize,Deserialize)]
-struct Step { name:String,zone:String,hint:String }
+struct Step { name:String,zone:String,hint:String, #[serde(default,rename="pobActions",skip_serializing_if="Option::is_none")] pob_actions:Option<serde_json::Value> }
 #[derive(Default,Clone,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 struct Run {
@@ -65,14 +65,14 @@ fn location_timing_survives_old_history_and_saves_repeated_visits_at_finish() {
  run.elapsed=6000;
  let db=Connection::open_in_memory().unwrap();
  db.execute_batch("CREATE TABLE kv(k TEXT PRIMARY KEY,v TEXT);CREATE TABLE history(id INTEGER PRIMARY KEY,data TEXT);").unwrap();
- let mut engine=Engine{db,run,since:None,log:String::new(),offset:0,pending:vec![],zone:String::new(),log_error:None,edit:false};
+ let mut engine=Engine{db,run,since:None,log:String::new(),offset:0,pending:vec![],awaiting_entry:false,zone:String::new(),log_error:None,edit:false};
  engine.split().unwrap();
  let saved:String=engine.db.query_row("SELECT data FROM history",[],|row|row.get(0)).unwrap();
  let saved:Run=serde_json::from_str(&saved).unwrap();
  assert!(saved.finished && saved.location_entry.is_none());
  assert_eq!(saved.location_times.iter().map(|time|time.duration).collect::<Vec<_>>(),[5000,1000]);
 }
-struct Engine { db:Connection,run:Run,since:Option<Instant>,log:String,offset:u64,pending:Vec<u8>,zone:String,log_error:Option<String>,edit:bool }
+struct Engine { db:Connection,run:Run,since:Option<Instant>,log:String,offset:u64,pending:Vec<u8>,awaiting_entry:bool,zone:String,log_error:Option<String>,edit:bool }
 impl Engine {
  fn elapsed(&self)->u64{self.run.elapsed+self.since.map_or(0,|t|t.elapsed().as_millis() as u64)}
  fn snapshot(&self)->Run{let mut r=self.run.clone();r.elapsed=self.elapsed();r}
@@ -149,17 +149,17 @@ fn find_default_client_log()->Option<String>{
 #[tauri::command] fn detect_client_log(app:tauri::AppHandle,state:State<Shared>)->Result<String,String>{
  let found=find_default_client_log().ok_or("Client.txt не найден в стандартных папках PoE 2. Укажи путь в Настройках.")?;
  let mut e=state.lock().map_err(err)?;
- let (offset,zone)=log_tail(std::path::Path::new(&found)).map_err(err)?;
- put(&e.db,"log",&found)?;e.log=found.clone();e.offset=offset;e.observe_zone(&zone)?;e.log_error=None;e.pending.clear();
+ let (offset,zone,awaiting)=log_tail(std::path::Path::new(&found)).map_err(err)?;
+ put(&e.db,"log",&found)?;e.log=found.clone();e.offset=offset;e.awaiting_entry=awaiting;e.observe_zone(&zone)?;e.log_error=None;e.pending.clear();
  drop(e);app.emit("changed",()).map_err(err)?;
  Ok(found)
 }
 #[tauri::command] fn set_log(app:tauri::AppHandle,state:State<Shared>,path:String)->Result<(),String>{let mut e=state.lock().map_err(err)?;
  let p=PathBuf::from(&path);if !p.file_name().is_some_and(|n|n.eq_ignore_ascii_case("Client.txt")){return Err("Выбери файл Client.txt".into())}
- let (offset,zone)=log_tail(&p).map_err(err)?;
- put(&e.db,"log",&path)?;e.log=path;e.offset=offset;e.observe_zone(&zone)?;e.log_error=None;e.pending.clear();
+ let (offset,zone,awaiting)=log_tail(&p).map_err(err)?;
+ put(&e.db,"log",&path)?;e.log=path;e.offset=offset;e.awaiting_entry=awaiting;e.observe_zone(&zone)?;e.log_error=None;e.pending.clear();
  drop(e);app.emit("changed",()).map_err(err)}
-fn log_tail(path:&std::path::Path)->std::io::Result<(u64,String)>{
+fn log_tail(path:&std::path::Path)->std::io::Result<(u64,String,bool)>{
  let mut f=fs::File::open(path)?;
  let end=f.metadata()?.len();
  let start=end.saturating_sub(65536);
@@ -167,8 +167,13 @@ fn log_tail(path:&std::path::Path)->std::io::Result<(u64,String)>{
  let mut buffer=Vec::new();
  f.take(end-start).read_to_end(&mut buffer)?;
  let content=String::from_utf8_lossy(&buffer);
- let zone=content.rsplit_once('\n').and_then(|(complete,_)|complete.lines().rev().find_map(parse_zone)).unwrap_or("").to_owned();
- Ok((end,zone))
+ let mut awaiting=false;
+ let mut zone="";
+ let complete=content.rsplit_once('\n').map(|(lines,_)|lines).unwrap_or("");
+ for line in complete.lines(){
+  if let Some(value)=tracked_zone(line,&mut awaiting){zone=value;}
+ }
+ Ok((start+buffer.iter().rposition(|b|*b==b'\n').map_or(0,|i|i+1) as u64,zone.to_owned(),awaiting))
 }
 impl Engine{
  fn observe_zone(&mut self,zone:&str)->Result<(),String>{
@@ -181,7 +186,7 @@ impl Engine{
  fn align_log(&mut self){
   if self.log.is_empty(){return}
   match log_tail(std::path::Path::new(&self.log)){
-   Ok((offset,zone))=>{self.offset=offset;self.zone=zone;self.pending.clear();self.log_error=None;}
+   Ok((offset,zone,awaiting))=>{self.offset=offset;self.awaiting_entry=awaiting;self.zone=zone;self.pending.clear();self.log_error=None;}
    Err(error)=>{self.log_error=Some(err(error));}
   }
  }
@@ -191,13 +196,28 @@ fn parse_zone(line:&str)->Option<&str>{
  let msg=line.split_once("] : ")?.1;
  ["You have entered ","Вы вошли в область "].iter().find_map(|p|msg.strip_prefix(p)).map(|x|x.trim_end_matches('.'))
 }
+// A generated area ID is language-independent. The localized arrival message for
+// that same transition must not replace it or advance the timer twice on localized clients.
+fn tracked_zone<'a>(line:&'a str,awaiting:&mut bool)->Option<&'a str>{
+ let zone=parse_zone(line)?;
+ if line.contains("Generating level "){*awaiting=true;return Some(zone);}
+ if std::mem::take(awaiting) && line.contains("Вы вошли в область "){return None;}
+ Some(zone)
+}
+#[test]
+fn log_follower_keeps_generated_id_on_localized_arrival(){
+ let mut waiting=false;
+ assert_eq!(tracked_zone("Generating level 14 area \"G1_13_1\"",&mut waiting),Some("G1_13_1"));
+ assert_eq!(tracked_zone("] : Вы вошли в область Фермы Огама.",&mut waiting),None);
+ assert_eq!(tracked_zone("] : You have entered Ogham Village.",&mut waiting),Some("Ogham Village"));
+}
 fn poll(e:&mut Engine)->Result<bool,String>{
  if e.log.is_empty(){return Ok(false)}let mut f=fs::File::open(&e.log).map_err(err)?;let len=f.metadata().map_err(err)?.len();
- if len<e.offset{e.offset=0;e.pending.clear()} if len==e.offset{return Ok(false)}
+ if len<e.offset{e.offset=0;e.awaiting_entry=false;e.pending.clear()} if len==e.offset{return Ok(false)}
  f.seek(SeekFrom::Start(e.offset)).map_err(err)?;let mut buf=vec![];let n=f.take(262144).read_to_end(&mut buf).map_err(err)?;
  e.offset+=n as u64;e.pending.extend(buf);let Some(end)=e.pending.iter().rposition(|x|*x==b'\n')else{return Ok(false)};
  let lines=e.pending.drain(..=end).collect::<Vec<_>>();let mut changed=false;
- for line in String::from_utf8_lossy(&lines).lines(){if let Some(z)=parse_zone(line){e.observe_zone(z)?;changed=true;
+ for line in String::from_utf8_lossy(&lines).lines(){if let Some(z)=tracked_zone(line,&mut e.awaiting_entry){e.observe_zone(z)?;changed=true;
  if e.run.running{
   let step_zones:Vec<&str>=e.run.steps.iter().map(|s|s.zone.as_str()).collect();
   if let Some(target)=zones::resolve_advance(&step_zones,e.run.times.len(),z){e.split_to(target)?;}
@@ -220,24 +240,55 @@ fn poll(e:&mut Engine)->Result<bool,String>{
  }}}
  Ok(changed)
 }
-#[tauri::command] fn hud(app:tauri::AppHandle,state:State<Shared>,mode:String)->Result<(),String>{
- let w=app.get_webview_window("hud").ok_or("HUD закрыт")?;
- if mode=="hide"{w.hide().map_err(err)?;}else{
- let editing=mode=="edit";
- if !w.is_visible().map_err(err)?{w.set_size(tauri::LogicalSize::new(320.0,if editing{340.0}else{240.0})).map_err(err)?;}
- state.lock().map_err(err)?.edit=editing;
- if !w.is_visible().map_err(err)?{
-   if let Some(m)=app.get_webview_window("main").and_then(|m|m.current_monitor().ok().flatten()){
-     let origin=m.position();let key=format!("hud-position-{:?}",m.name());
-     let saved=get(&state.lock().map_err(err)?.db,&key)?.and_then(|s|serde_json::from_str::<(i32,i32)>(&s).ok()).unwrap_or((24,120));
-     let size=w.outer_size().map_err(err)?;let max_x=m.size().width.saturating_sub(size.width) as i32;let max_y=m.size().height.saturating_sub(size.height) as i32;
-     w.set_position(tauri::PhysicalPosition::new(origin.x+saved.0.clamp(0,max_x),origin.y+saved.1.clamp(0,max_y))).map_err(err)?;
+const PANELS:[&str;3]=["hud","guide","skills"];
+
+fn visible_panel(app:&tauri::AppHandle)->bool{
+ PANELS.iter().any(|label|app.get_webview_window(label).is_some_and(|w|w.is_visible().unwrap_or(false)))
+}
+fn show_panel(app:&tauri::AppHandle,state:&Shared,label:&str)->Result<(),String>{
+ let w=app.get_webview_window(label).ok_or("HUD unavailable")?;
+ if !w.is_visible().map_err(err)? {
+  if let Some(raw)=get(&state.lock().map_err(err)?.db,&format!("panel-position-{label}"))? {
+   if let Ok((x,y))=serde_json::from_str::<(i32,i32)>(&raw){
+    if w.monitor_from_point(x as f64,y as f64).ok().flatten().is_some(){w.set_position(tauri::PhysicalPosition::new(x,y)).map_err(err)?;}
    }
+  }
+  w.set_ignore_cursor_events(false).map_err(err)?;
+  w.show().map_err(err)?;
  }
- w.set_ignore_cursor_events(!editing).map_err(err)?;w.set_focusable(editing).map_err(err)?;w.show().map_err(err)?;
- if !editing{if let Some(m)=w.current_monitor().map_err(err)?{let pos=w.outer_position().map_err(err)?;
- put(&state.lock().map_err(err)?.db,&format!("hud-position-{:?}",m.name()),&serde_json::to_string(&(pos.x-m.position().x,pos.y-m.position().y)).map_err(err)?)?;}}
- }app.emit("changed",()).map_err(err)
+ Ok(())
+}
+#[tauri::command] fn toggle_panel(app:tauri::AppHandle,state:State<Shared>,label:String)->Result<(),String>{
+ if !PANELS.contains(&label.as_str()){return Err("Unknown panel".into())}
+ let w=app.get_webview_window(&label).ok_or("HUD unavailable")?;
+ let show=!w.is_visible().map_err(err)?;
+ if show {show_panel(&app,&state,&label)?}else{
+  let pos=w.outer_position().map_err(err)?;
+  put(&state.lock().map_err(err)?.db,&format!("panel-position-{label}"),&serde_json::to_string(&(pos.x,pos.y)).map_err(err)?)?;
+  w.hide().map_err(err)?;
+ }
+ put(&state.lock().map_err(err)?.db,&format!("show-{label}"),if show{"1"}else{"0"})?;
+ app.emit("changed",()).map_err(err)
+}
+#[tauri::command] fn hud(app:tauri::AppHandle,state:State<Shared>,mode:String)->Result<(),String>{
+ let visible=visible_panel(&app);
+ let mut any=false;
+ for label in PANELS{
+  let Some(w)=app.get_webview_window(label) else {continue};
+  if w.is_visible().map_err(err)?{
+   let pos=w.outer_position().map_err(err)?;
+   put(&state.lock().map_err(err)?.db,&format!("panel-position-{label}"),&serde_json::to_string(&(pos.x,pos.y)).map_err(err)?)?;
+   if mode=="hide"{w.hide().map_err(err)?;}
+  }else if !visible && mode!="hide"{
+   let saved=get(&state.lock().map_err(err)?.db,&format!("show-{label}"))?;
+   if saved.as_deref()==Some("1") || (saved.is_none() && label=="hud"){
+    show_panel(&app,&state,label)?;any=true;
+   }
+  }
+ }
+ if !visible && mode!="hide" && !any{show_panel(&app,&state,"hud")?;}
+ state.lock().map_err(err)?.edit=mode=="edit";
+ app.emit("changed",()).map_err(err)
 }
 #[tauri::command]
 fn open_craft_video(video_id: String, seconds: u32) -> Result<(), String> {
@@ -303,7 +354,7 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
  let market_host=connection.as_ref().and_then(|value|value["host"].as_str()).unwrap_or("http://127.0.0.1:4178");
  let resource_dir=app.path().resource_dir()?;
  regex_shortcuts::init(&db)?;
- let mut engine=Engine{db,run,since:None,log,offset:0,pending:vec![],zone:String::new(),log_error:None,edit:false};
+ let mut engine=Engine{db,run,since:None,log,offset:0,pending:vec![],awaiting_entry:false,zone:String::new(),log_error:None,edit:false};
  engine.align_log();
  app.manage(Mutex::new(engine));
  hotkeys::init(app.handle())?;
@@ -338,4 +389,4 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
    if w.label()=="overlay"{api.prevent_close();let _=overlay::open_overlay(w.app_handle().clone(),"hide".into());}
   }
  })
- .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,open_craft_video,trade_link,overlay::open_overlay,overlay::fit_overlay,overlay::fit_hud,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}
+ .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,toggle_panel,open_craft_video,trade_link,overlay::open_overlay,overlay::fit_overlay,overlay::fit_hud,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}

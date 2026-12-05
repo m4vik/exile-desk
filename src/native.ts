@@ -6,7 +6,7 @@ import {parseClientLogLine, resolveZoneAdvance, shouldAutoStart} from '../shared
 import {enterLocation, type LocationTiming} from '../shared/campaignLocationTimes';
 import {regexLibraryKey} from '../shared/regexLibrary';
 
-export type Step = {name: string; zone: string; hint: string};
+export type Step = {name: string; zone: string; hint: string; mini?: string; pobActions?:import('../shared/gemProgress').GemAction[]};
 export type Run = LocationTiming & {build: string; steps: Step[]; times: number[]; elapsed: number; running: boolean; finished: boolean};
 export type Snapshot = {run: Run; zone: string; log: string; logError: string | null; edit: boolean; hudVisible?: boolean};
 

@@ -2,7 +2,7 @@ import React,{useEffect,useState} from 'react';
 import {read,write} from './native';
 import defaults from './vendor-presets.json';
 
-export function HudPresets({onLock}:{onLock:()=>void}){
+export function HudPresets({onLock,editing=true}:{onLock:()=>void;editing?:boolean}){
  const [presets,setPresets]=useState<Record<string,string>>(defaults);
  const [selected,setSelected]=useState(Object.keys(defaults)[0]??'');
  const [status,setStatus]=useState('');
@@ -28,7 +28,7 @@ export function HudPresets({onLock}:{onLock:()=>void}){
   </select></label>
   <div className="hud-preset-actions">
    <button disabled={!presets[selected]} onClick={()=>void copy()}>Копировать</button>
-   <button onClick={onLock}>Закрепить</button>
+   {editing && <button onClick={onLock}>Закрепить</button>}
   </div>
   {status&&<small role="status">{status}</small>}
  </div>;

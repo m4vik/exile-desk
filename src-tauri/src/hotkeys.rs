@@ -38,7 +38,7 @@ fn register(app:&AppHandle,key:Shortcut,command:String)->Result<(),String>{
   let state=app.state::<Shared>();
   if command=="split"{let _=action(app.clone(),state,"split".into(),None,None);return}
   let editing=state.lock().map(|e|e.edit).unwrap_or(false);
-  let visible=app.get_webview_window("hud").and_then(|w|w.is_visible().ok()).unwrap_or(false);
+  let visible=super::visible_panel(app);
   let mode=match command.as_str(){"toggle" if visible=>"hide","edit" if !editing=>"edit",_=>"view"};
   let _=hud(app.clone(),state,mode.into());
  }).map_err(err)
