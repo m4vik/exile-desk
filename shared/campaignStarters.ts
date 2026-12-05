@@ -1,6 +1,7 @@
 import {splitStepHint} from './pobBuild.ts';
 import {zoneMatches} from './campaignZoneMatch.ts';
 import {iceNovaGuideUrl} from './iceNovaLeveling.ts';
+import {monkGuideUrl} from './monkLeveling.ts';
 
 type Checkpoint = {after?: string; before: string; tip: string};
 
@@ -45,6 +46,25 @@ export const campaignStarters: Starter[] = [
       {after: 'The Azak Bog', before: 'Ziggurat Encampment', tip: 'После Ignagduk при 60 Spirit: Arctic Armour → Blasphemy + Elemental Weakness. Когда возьмёшь Secrets of the Orb, Frost Bomb: Spell Echo → Spell Cascade.'},
       {before: 'Kingsmarch', tip: 'В акте 4 заполни открытые сокеты. Cooldown Recovery II → Frost Bomb, Efficiency II → Mana Tempest. Первый Greater Jeweller’s Orb — в Ice Nova.'},
       {after: 'Kriar Village', before: 'Glacial Tarn', tip: 'После Lythara и Gemcrust Skull при 100 Spirit добавь Siphon Elements + Clarity I к Blasphemy.'},
+    ],
+  },
+  {
+    id: 'glacial-cascade-monk',
+    title: 'Glacial Cascade Monk',
+    author: 'GuyThatDies',
+    url: monkGuideUrl,
+    checkpoints: [
+      {before: 'Clearfell Encampment', tip: 'Камень от Renly — в Glacial Cascade. Камень ур. 1 в Clearfell — в Frost Bomb.'},
+      {after: 'Clearfell Encampment', before: 'Clearfell', tip: 'Зайди в Mud Burrow: камень ур. 2 → Frozen Locus, The Devourer → Concentrated Area в Glacial Cascade. С 3-го уровня ставь Frozen Locus и взрывай его Glacial Cascade.'},
+      {after: 'Clearfell', before: 'The Grelwood', tip: 'Areagne в хижине → Cold Attunement в Glacial Cascade. Камни ур. 2–3 (Red Vale, Rust King) — апгрейд Glacial Cascade.'},
+      {before: 'Hunting Grounds', tip: 'Tomb of the Consort: Haunted Treasure → Ice Bite I в Frozen Locus. Lachlann — апгрейд Frost Bomb, Crowbell — Pounce.'},
+      {after: 'Hunting Grounds', before: 'Freythorn', tip: 'После King in the Mists (+30 Spirit) с 10-го уровня ставь Herald of Ice + Cold Attunement.'},
+      {after: 'The Manor Ramparts', before: 'Ogham Manor', tip: 'Executioner → Cold Attunement в Frozen Locus. Leitis — апгрейд Glacial Cascade. Лиговая механика: Tempest Flurry + Lightning Attunement, виселица → Shock (с 14-го). В дереве иди к Hollow Palm Technique и снимай оружие.'},
+      {before: 'Vastiri Outskirts', tip: 'Акт 2: Tempest Flurry — во второй набор оружия. Raided Camp в Vastiri → Elemental Armament II в Herald of Ice.'},
+      {before: "Traitor's Passage", tip: 'Balbala даёт Djinn Barya. После Sekhemas: Invoker — I am the Thunder…, Martial Artist — Mountain Teachings.'},
+      {after: 'The Ardura Caravan', before: 'Mastodon Badlands', tip: 'Mastodon Badlands → Elemental Armament II в Glacial Cascade. Добавь Freezing Mark: на боссе метка → шок → заморозка → Glacial Cascade.'},
+      {after: 'The Lost City', before: 'Buried Shrines', tip: 'Buried Shrines → Potent Exposure в Frost Bomb. Первый Lesser Jeweller’s Orb — в Glacial Cascade.'},
+      {after: 'Ziggurat Encampment', before: 'Jungle Ruins', tip: 'Дальше собирай финальные связки: Frozen Locus → Ice Bite II + Elemental Armament II + Freeze, Tempest Flurry + Rapid Attacks II, Herald of Ice + Magnified Area II, Glacial Cascade + Elemental Focus.'},
     ],
   },
   {

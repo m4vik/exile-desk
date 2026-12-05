@@ -2,9 +2,13 @@ export const iceNovaGuideUrl = 'https://www.poe-vault.com/poe2/sorceress/stormwe
 export const iceNovaTreeUrl = 'https://www.poe-vault.com/poe2/tools/passive-tree?protocol=1&uid=SPVrr1bz2Hb6';
 export const iceNovaBuildFilename = 'ExileDesk_IceNova_Stormweaver_0.5.5.build';
 
-export const iceNovaStages = [
+/** One campaign stage of a leveling guide; `act` picks the drop-priority table for it. */
+export type LevelingStage = {title: string; act: string; summary: string; actions: string[]; tree: string};
+
+export const iceNovaStages: LevelingStage[] = [
   {
     title: 'Акт 1',
+    act: 'act1',
     summary: 'Spark → Volcano на боссах. Contagion + Essence Drain на пачках.',
     actions: [
       'В Riverbank возьми Spark. Камень ур. 1 от Renly — в Frost Bomb. В Mysterious Campsite в Clearfell подбери камень для Contagion.',
@@ -17,6 +21,7 @@ export const iceNovaStages = [
   },
   {
     title: 'Акт 2',
+    act: 'act2',
     summary: 'Ice Nova → Snap для зачистки. Orb of Storms → Frost Bomb → Ember Fusillade для боссов.',
     actions: [
       'С 14-го вырежи Ember Fusillade из Uncut Skill ур. 5, если ещё не сделал это перед Geonor. Orb of Storms можно вырезать отдельным камнем ур. 3+; прибереги следующие два ур. 5 для Snap и Ice Nova. Ice Nova можно вырезать из более дешёвого камня ур. 1+.',
@@ -30,6 +35,7 @@ export const iceNovaStages = [
   },
   {
     title: 'Акт 3',
+    act: 'act3',
     summary: 'Ember Fusillade → Frost Wall после второго испытания. Ice Nova взрывает стены.',
     actions: [
       'В Chimeral Wetlands забери Ultimatum у Xyclucian. После Trial of Chaos возьми Storm’s Recollection. Переходи на Frost Wall, когда есть оба узла восхождения, ур. 31+, 57 INT и Uncut Skill ур. 9+. До этого оставь Ember Fusillade.',
@@ -43,6 +49,7 @@ export const iceNovaStages = [
   },
   {
     title: 'Акт 4',
+    act: 'act4',
     summary: 'Связки остаются те же. Сначала заполни открытые сокеты, затем улучшай саппорты.',
     actions: [
       'Uncut Support ур. 4: Cooldown Recovery I → II в Frost Bomb, Efficiency I → II в Mana Tempest.',
@@ -53,6 +60,7 @@ export const iceNovaStages = [
   },
   {
     title: 'Интерлюдии',
+    act: 'interlude',
     summary: '100 Spirit после Lythara открывают вторую постоянную резервацию.',
     actions: [
       'В Kriar Village победи Lythara и используй Gemcrust Skull. При 100 Spirit добавь Siphon Elements (Uncut Spirit ур. 8+) с Clarity I. Позже добавь Harmonic Remnants II в свободный слот.',

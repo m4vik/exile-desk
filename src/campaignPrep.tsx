@@ -1,7 +1,9 @@
 import {RandomGemPlan} from './randomGemPlan';
 import React, {useState} from 'react';
 import {applyCampaignStarter, campaignStarters} from '../shared/campaignStarters';
-import {iceNovaBuildFilename, iceNovaStages, iceNovaTreeUrl} from '../shared/iceNovaLeveling';
+import {iceNovaBuildFilename, iceNovaStages, iceNovaTreeUrl, type LevelingStage} from '../shared/iceNovaLeveling';
+import {monkBuildFilename, monkGuideUrl, monkStages} from '../shared/monkLeveling';
+import {toProgressiveBuild, type PlannerBuild} from '../shared/buildPlannerFile';
 import type {Step} from './native';
 
 export function CampaignPrep() {
@@ -73,31 +75,58 @@ export function StarterHints({steps, onApply, editing}: {
       </div>
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
-      {starter.id === 'ice-nova-stormweaver' && <IceNovaLeveling />}
+      {guides[starter.id] && <StarterLeveling key={starter.id} guide={guides[starter.id]} />}
     </details>
   </section>;
 }
 
-function IceNovaLeveling() {
+type LevelingGuide = {title: string; stages: LevelingStage[]; buildFile: string; storageKey: string; treeUrl?: string; treeNote?: string};
+const guides: Record<string, LevelingGuide> = {
+  'ice-nova-stormweaver': {title: 'Ice Nova Stormweaver', stages: iceNovaStages, buildFile: iceNovaBuildFilename, storageKey: 'ice-nova-guide', treeUrl: iceNovaTreeUrl},
+  'glacial-cascade-monk': {title: 'Glacial Cascade Monk', stages: monkStages, buildFile: monkBuildFilename, storageKey: 'monk-guide',
+    treeUrl: monkGuideUrl,
+    treeNote: 'Дерево — из экспортов mobalytics: ур. 1–14, 15–28 и финал (с 29-го). Узлы наборов оружия I/II отмечены в планере отдельно.'},
+};
+
+/** Downloads the plan as a .build whose level ranges don't overlap, so the in-game planner follows the character level. */
+async function downloadPlanner(file: string) {
+  const response = await fetch(import.meta.env.BASE_URL + file);
+  if (!response.ok) throw new Error(`Не удалось прочитать ${file}: ${response.status}`);
+  const build = toProgressiveBuild(await response.json() as PlannerBuild);
+  const url = URL.createObjectURL(new Blob([JSON.stringify(build, null, 1)], {type: 'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = file;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function StarterLeveling({guide}: {guide: LevelingGuide}) {
   const [stageIndex, setStageIndex] = useState(0);
-  const stage = iceNovaStages[stageIndex];
+  const [error, setError] = useState('');
+  const stage = guide.stages[stageIndex];
+  const starterId = Object.keys(guides).find(id => guides[id] === guide)!;
 
   return <section>
-    <h3>Прокачка Ice Nova Stormweaver</h3>
+    <h3>Прокачка {guide.title}</h3>
     <label>
       Этап кампании
       <select value={stageIndex} onChange={event => setStageIndex(Number(event.target.value))}>
-        {iceNovaStages.map((entry, index) => <option key={entry.title} value={index}>{entry.title}</option>)}
+        {guide.stages.map((entry, index) => <option key={entry.title} value={index}>{entry.title}</option>)}
       </select>
     </label>
     <p><strong>{stage.summary}</strong></p>
-    <RandomGemPlan key={stageIndex} build="ice-nova-guide" act={['act1', 'act2', 'act3', 'act4', 'interlude'][stageIndex]} />
+    <RandomGemPlan key={stageIndex} build={guide.storageKey} starter={starterId} act={stage.act} />
     <ol>{stage.actions.map(action => <li key={action}>{action}</li>)}</ol>
     <p><strong>Дерево.</strong> {stage.tree}</p>
     <div className="actions">
-      <a className="link-btn" href={iceNovaTreeUrl} target="_blank" rel="noopener noreferrer">Порядок узлов ↗</a>
-      <a className="link-btn" href={import.meta.env.BASE_URL + iceNovaBuildFilename} download={iceNovaBuildFilename}>Скачать .build для PoE 2</a>
+      {guide.treeUrl && <a className="link-btn" href={guide.treeUrl} target="_blank" rel="noopener noreferrer">Порядок узлов ↗</a>}
+      <button type="button" onClick={() => { setError(''); downloadPlanner(guide.buildFile).catch(e => setError(String(e))); }}>Скачать .build для PoE 2</button>
     </div>
-    <p className="muted">Положи файл в <code>Documents\My Games\Path of Exile 2\BuildPlanner</code>, затем выбери его в меню Build Planner на дереве (P). В файле для узлов заданы диапазоны уровней. Ранние узлы остаются в плане; порядок вложения указан в подсказке при наведении.</p>
+    {error && <p role="alert">{error}</p>}
+    {guide.treeNote && <p className="muted">{guide.treeNote}</p>}
+    <p className="muted">Положи файл в <code>Documents\My Games\Path of Exile 2\BuildPlanner</code> (старый с тем же именем замени), перезайди персонажем и выбери билд в Build Planner на дереве (P). Узлы и связки в файле разбиты на непересекающиеся диапазоны уровней, поэтому с каждым уровнем планер показывает следующие узлы. Порядок вложения — в подсказке при наведении.</p>
   </section>;
 }

@@ -211,13 +211,29 @@ fn log_follower_keeps_generated_id_on_localized_arrival(){
  assert_eq!(tracked_zone("] : Вы вошли в область Фермы Огама.",&mut waiting),None);
  assert_eq!(tracked_zone("] : You have entered Ogham Village.",&mut waiting),Some("Ogham Village"));
 }
-fn poll(e:&mut Engine)->Result<bool,String>{
- if e.log.is_empty(){return Ok(false)}let mut f=fs::File::open(&e.log).map_err(err)?;let len=f.metadata().map_err(err)?.len();
- if len<e.offset{e.offset=0;e.awaiting_entry=false;e.pending.clear()} if len==e.offset{return Ok(false)}
+/// "<name> (<class>) is now level 15" — the character's level, for the HUD and level-aware guides.
+fn parse_level(line:&str)->Option<u32>{
+ let msg=line.split_once("] : ")?.1;
+ if msg.starts_with(['@','#','%','$','&']){return None}
+ let level:u32=msg.rsplit_once(" is now level ")?.1.trim().trim_end_matches('.').parse().ok()?;
+ (1..=100).contains(&level).then_some(level)
+}
+#[test]
+fn reads_character_level_from_log(){
+ assert_eq!(parse_level("2026/12/05 13:00:00 1 abc [INFO Client 42] : Nil (Monk) is now level 15"),Some(15));
+ assert_eq!(parse_level("2026/12/05 13:00:00 1 abc [DEBUG Client 42] Generating level 14 area \"G1_13_1\""),None);
+ assert_eq!(parse_level("2026/12/05 13:00:00 1 abc [INFO Client 42] : @From Bob: is now level 999"),None);
+}
+/// Returns (zone changed, character level changed).
+fn poll(e:&mut Engine)->Result<(bool,bool),String>{
+ if e.log.is_empty(){return Ok((false,false))}let mut f=fs::File::open(&e.log).map_err(err)?;let len=f.metadata().map_err(err)?.len();
+ if len<e.offset{e.offset=0;e.awaiting_entry=false;e.pending.clear()} if len==e.offset{return Ok((false,false))}
  f.seek(SeekFrom::Start(e.offset)).map_err(err)?;let mut buf=vec![];let n=f.take(262144).read_to_end(&mut buf).map_err(err)?;
- e.offset+=n as u64;e.pending.extend(buf);let Some(end)=e.pending.iter().rposition(|x|*x==b'\n')else{return Ok(false)};
- let lines=e.pending.drain(..=end).collect::<Vec<_>>();let mut changed=false;
- for line in String::from_utf8_lossy(&lines).lines(){if let Some(z)=tracked_zone(line,&mut e.awaiting_entry){e.observe_zone(z)?;changed=true;
+ e.offset+=n as u64;e.pending.extend(buf);let Some(end)=e.pending.iter().rposition(|x|*x==b'\n')else{return Ok((false,false))};
+ let lines=e.pending.drain(..=end).collect::<Vec<_>>();let mut changed=false;let mut leveled=false;
+ for line in String::from_utf8_lossy(&lines).lines(){
+ if let Some(level)=parse_level(line){put(&e.db,"character-level",&level.to_string())?;leveled=true;}
+ if let Some(z)=tracked_zone(line,&mut e.awaiting_entry){e.observe_zone(z)?;changed=true;
  if e.run.running{
   let step_zones:Vec<&str>=e.run.steps.iter().map(|s|s.zone.as_str()).collect();
   if let Some(target)=zones::resolve_advance(&step_zones,e.run.times.len(),z){e.split_to(target)?;}
@@ -238,7 +254,7 @@ fn poll(e:&mut Engine)->Result<bool,String>{
    }
   }
  }}}
- Ok(changed)
+ Ok((changed,leveled))
 }
 const PANELS:[&str;3]=["hud","guide","skills"];
 
@@ -375,10 +391,11 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
   std::thread::sleep(Duration::from_millis(500));
   let st=h.state::<Shared>();let mut e=st.lock().unwrap();
   let old_error=e.log_error.take();
-  let changed=match poll(&mut e){Ok(changed)=>changed,Err(error)=>{e.log_error=Some(error);false}};
+  let (changed,leveled)=match poll(&mut e){Ok(result)=>result,Err(error)=>{e.log_error=Some(error);(false,false)}};
   let report=changed||e.log_error!=old_error;
   counter+=1;if counter%10==0&&e.run.running{let _=e.save();}
   drop(e);if report{let _=h.emit("changed",());}
+  if leveled{let _=h.emit("character-level-changed",());}
  }});Ok(())
  }).on_window_event(|w,event|{
   if let tauri::WindowEvent::CloseRequested{api,..}=event{
