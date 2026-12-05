@@ -24,6 +24,9 @@ mod windows_mode {
     const TOGGLE: u32 = WM_APP + 1;
     const MOVE: u32 = WM_APP + 2;
     const QUICK_REGEX: u32 = WM_APP + 3;
+    /// The character sheet key (C) went down in the game.
+    const SHEET: u32 = WM_APP + 4;
+    const VK_C: u16 = 0x43;
     const FRAME: isize = (WS_CAPTION | WS_THICKFRAME) as isize;
 
     thread_local! {
@@ -60,6 +63,7 @@ mod windows_mode {
                     while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
                         let target = message.wParam as HWND;
                         match message.message {
+                            SHEET => crate::character_ocr::on_sheet_key(&app),
                             QUICK_REGEX if unsafe { GetForegroundWindow() } == target => {
                                 crate::regex_shortcuts::run_scoped(
                                     &app,
@@ -190,6 +194,12 @@ mod windows_mode {
                         REGEX_DOWN.set((signature, target));
                         return 1;
                     }
+                }
+            }
+            // Plain C in the game opens the character sheet: read the stats off it. Never swallowed.
+            if down && key_code == VK_C && !held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) {
+                if game_window(unsafe { GetForegroundWindow() }) {
+                    unsafe { PostThreadMessageW(GetCurrentThreadId(), SHEET, 0, 0) };
                 }
             }
             if key_code == VK_F2 && !down && F2_DOWN.replace(false) {

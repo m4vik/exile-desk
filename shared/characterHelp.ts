@@ -7,6 +7,10 @@ export type CharacterStats = {
   life?: number; es?: number; armour?: number; evasion?: number;
   /** Character level when the numbers were entered, to show how stale they are. */
   level?: number;
+  /** 'sheet' when read off the character sheet by OCR, otherwise typed in. */
+  source?: 'sheet' | 'manual';
+  /** When the numbers were saved (ms). */
+  at?: number;
 };
 
 export type Defence = 'evasion' | 'armour' | 'es';

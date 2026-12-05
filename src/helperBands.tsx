@@ -28,6 +28,8 @@ const BONUS_ACT: Record<ActId, RegExp> = {act1: /^Акт 1/, act2: /^Акт 2/, 
 function useBandData() {
   const [snap, setSnap] = useState<Snapshot>();
   const [level, setLevel] = useState<number | null>(null);
+  const [areaLevel, setAreaLevel] = useState<number | null>(null);
+  const [who, setWho] = useState<{name: string; class: string} | null>(null);
   const [stats, setStats] = useState<CharacterStats>({});
   const [route, setRoute] = useState<Step[]>([]);
   const [vendorDone, setVendorDone] = useState<string[]>([]);
@@ -35,7 +37,10 @@ function useBandData() {
   useEffect(() => {
     let live = true;
     const loadStatus = () => call<Snapshot>('status').then(s => {if (live) setSnap(s);}).catch(() => {});
-    const loadLevel = () => read<number | null>('character-level', null).then(n => {if (live) setLevel(n);}).catch(() => {});
+    const loadLevel = () => Promise.all([
+      read<number | null>('character-level', null), read<number | null>('area-level', null),
+      read<{name: string; class: string} | null>('character-name', null),
+    ]).then(([n, a, w]) => {if (!live) return; setLevel(n); setAreaLevel(a); setWho(w);}).catch(() => {});
     const loadSaved = () => Promise.all([
       read<CharacterStats>(STATS_KEY, {}), read<{steps: Step[]} | null>('route', null),
       read<string[]>(VENDOR_KEY, []), read<string[]>(BONUS_KEY, []),
@@ -52,7 +57,7 @@ function useBandData() {
   const previewZone = isTauri() ? null : new URLSearchParams(location.search).get('zone');
   if (previewZone && snap) snap.zone = previewZone;
   const steps = snap?.run.steps.length ? snap.run.steps : route;
-  return {snap, level, stats, setStats, steps, vendorDone, setVendorDone, bonuses, setBonuses};
+  return {snap, level, areaLevel, who, stats, setStats, steps, vendorDone, setVendorDone, bonuses, setBonuses};
 }
 
 function Metric({label, value, target, suffix = '', icon}: {label: string; value?: number; target: number; suffix?: string; icon?: string}) {
@@ -64,7 +69,7 @@ function Metric({label, value, target, suffix = '', icon}: {label: string; value
   </div>;
 }
 
-const FIELDS: {key: keyof CharacterStats; label: string}[] = [
+const FIELDS: {key: 'fire' | 'cold' | 'lightning' | 'chaos' | 'life' | 'es' | 'armour' | 'evasion'; label: string}[] = [
   {key: 'fire', label: 'Огонь %'}, {key: 'cold', label: 'Холод %'}, {key: 'lightning', label: 'Молния %'}, {key: 'chaos', label: 'Хаос %'},
   {key: 'life', label: 'Life'}, {key: 'es', label: 'ES'}, {key: 'armour', label: 'Armour'}, {key: 'evasion', label: 'Evasion'},
 ];
@@ -74,7 +79,7 @@ function StatsEditor({stats, level, onDone}: {stats: CharacterStats; level: numb
     Object.fromEntries(FIELDS.map(f => [f.key, stats[f.key] === undefined ? '' : String(stats[f.key])])));
   function save(e: React.FormEvent) {
     e.preventDefault();
-    const next: CharacterStats = {level: level ?? undefined};
+    const next: CharacterStats = {level: level ?? undefined, source: 'manual', at: Date.now()};
     for (const f of FIELDS) {
       const raw = draft[f.key].trim();
       if (raw !== '' && Number.isFinite(Number(raw))) next[f.key] = Math.round(Number(raw));
@@ -92,15 +97,24 @@ function StatsEditor({stats, level, onDone}: {stats: CharacterStats; level: numb
 }
 
 function CharacterRow({data}: {data: ReturnType<typeof useBandData>}) {
-  const {snap, level, stats, steps} = data;
+  const {snap, level, areaLevel, who, stats, steps} = data;
   const [editing, setEditing] = useState(false);
+  const [scanNote, setScanNote] = useState('');
+  async function scanSheet() {
+    setScanNote('Читаю окно C…');
+    try {
+      const found = await call<boolean>('scan_character_sheet');
+      setScanNote(found ? '' : 'Не нашёл статов: открой окно персонажа (C) и нажми ещё раз');
+    } catch (e) {setScanNote(String(e));}
+  }
   const zone = snap?.zone ?? '';
   const act = actOfZone(zone);
   const lvl = level ?? stats.level ?? 1;
   const starter = routeStarter(steps);
   const defence: Defence = starter?.defence ?? (stats.es && !stats.evasion && !stats.armour ? 'es' : (stats.armour ?? 0) > (stats.evasion ?? 0) ? 'armour' : 'evasion');
   const res = resistTarget(act);
-  const area = zone ? Object.entries(levels).find(([name]) => zoneMatches(name, zone))?.[1] : undefined;
+  // The level the game generated the zone at beats the reference table.
+  const area = areaLevel ?? (zone ? Object.entries(levels).find(([name]) => zoneMatches(name, zone))?.[1] : undefined);
   const xp = level && area ? experience(level, area) : null;
   const pool = (stats.life ?? 0) + (stats.es ?? 0);
   const hasPool = stats.life !== undefined || stats.es !== undefined;
@@ -118,7 +132,7 @@ function CharacterRow({data}: {data: ReturnType<typeof useBandData>}) {
   return <div className="hb-row">
     <div className="hb-who">
       <b>{level ? `Ур. ${level}` : 'Ур. —'}</b>
-      <span>{starter?.title ?? 'Персонаж'}</span>
+      <span>{who ? `${who.name}${who.class ? ` · ${who.class}` : ''}` : starter?.title ?? 'Персонаж'}</span>
       <small>{zone ? displayZone(zone) : 'Зона из Client.txt'}{area ? ` · зона ${area}` : ''}</small>
       {xp && <small className={xp.percent < 100 ? 'hb-warn' : ''}>Опыт {xp.percent}%{xp.percent < 100 ? (xp.delta > 0 ? ' · ты перекачан, иди дальше' : ' · отстаёшь, добери на паках') : ''}</small>}
     </div>
@@ -134,8 +148,13 @@ function CharacterRow({data}: {data: ReturnType<typeof useBandData>}) {
         value={defence === 'es' ? stats.es : defence === 'armour' ? stats.armour : stats.evasion} target={defenceTarget(defence, lvl)}/>
     </div>
     <div className="hb-side">
-      <button onClick={() => setEditing(true)}>{hasPool ? 'Обновить статы' : 'Ввести статы'}</button>
-      <small className={stale ? 'hb-warn' : ''}>{stats.level ? `введено на ур. ${stats.level}` : 'цели — ориентир по акту и уровню'}</small>
+      <span className="hb-buttons">
+        {isTauri() && <button className="hb-primary" onClick={() => void scanSheet()} title="Откройте окно персонажа (C) в игре — статы считаются с экрана. Срабатывает и само при нажатии C.">Считать с C</button>}
+        <button onClick={() => setEditing(true)}>{hasPool ? 'Вручную' : 'Ввести статы'}</button>
+      </span>
+      <small className={stale || scanNote ? 'hb-warn' : ''}>{scanNote || (stats.level
+        ? `${stats.source === 'sheet' ? 'считано с C' : 'введено'} на ур. ${stats.level}${stale ? ' — открой C, чтобы обновить' : ''}`
+        : 'открой C в игре — статы подтянутся сами')}</small>
       <small>{ACT_META[act].shortLabel}{RESIST_PENALTY[act] ? ` · штраф ${RESIST_PENALTY[act]}% уже в окне C` : ''}</small>
     </div>
   </div>;
@@ -199,9 +218,11 @@ function LevelingRow({data}: {data: ReturnType<typeof useBandData>}) {
 export function BandSettings() {
   const [state, setState] = useState<BandState>();
   const [error, setError] = useState('');
+  const [sheetOcr, setSheetOcr] = useState(true);
   useEffect(() => {
     if (!isTauri()) return;
     let live = true;
+    void read<string | number | null>('sheet-ocr', null).then(v => {if (live) setSheetOcr(String(v) !== '0');}).catch(() => {});
     const load = () => call<BandState>('band_state').then(s => {if (live) setState(s);}).catch(e => setError(String(e)));
     const sub = subscribe('bands-changed', load);
     void sub.then(load);
@@ -217,6 +238,9 @@ export function BandSettings() {
     <label><input type="checkbox" checked={state?.enabled ?? true}
       onChange={e => {const enabled = e.target.checked; guard(() => call('set_help_bars', {enabled}));}}/>
       Инфо-полосы в свободном месте широкого режима: <kbd>F2</kbd> — окно по центру, <kbd>Ctrl</kbd>+<kbd>F2</kbd> — окно сверху</label>
+    <label><input type="checkbox" checked={sheetOcr}
+      onChange={e => {const enabled = e.target.checked; setSheetOcr(enabled); guard(() => call('set_sheet_ocr', {enabled}));}}/>
+      Считывать резисты, Life/ES и защиту с экрана, когда в игре открыто окно персонажа (<kbd>C</kbd>)</label>
     {error && <small role="alert">{error}</small>}
   </fieldset>;
 }

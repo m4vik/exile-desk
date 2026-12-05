@@ -5,6 +5,7 @@ use rusqlite::{params,Connection,OptionalExtension};
 use serde::{Deserialize,Serialize};
 use tauri::{Emitter,Manager,State};
 mod bands;
+mod character_ocr;
 mod hotkeys;
 mod item_clipboard;
 mod loot_filter;
@@ -213,17 +214,30 @@ fn log_follower_keeps_generated_id_on_localized_arrival(){
  assert_eq!(tracked_zone("] : You have entered Ogham Village.",&mut waiting),Some("Ogham Village"));
 }
 /// "<name> (<class>) is now level 15" — the character's level, for the HUD and level-aware guides.
-fn parse_level(line:&str)->Option<u32>{
+fn parse_level(line:&str)->Option<u32>{parse_level_up(line).map(|(_,_,level)|level)}
+/// Name, class and level from the level-up line; the name lets the bars show whose numbers these are.
+fn parse_level_up(line:&str)->Option<(&str,&str,u32)>{
  let msg=line.split_once("] : ")?.1;
  if msg.starts_with(['@','#','%','$','&']){return None}
- let level:u32=msg.rsplit_once(" is now level ")?.1.trim().trim_end_matches('.').parse().ok()?;
+ let (who,level)=msg.rsplit_once(" is now level ")?;
+ let level:u32=level.trim().trim_end_matches('.').parse().ok()?;
+ if !(1..=100).contains(&level){return None}
+ let (name,class)=who.rsplit_once(" (").and_then(|(name,class)|Some((name.trim(),class.strip_suffix(')')?))).unwrap_or((who.trim(),""));
+ Some((name,class,level))
+}
+/// "Generating level 14 area" — the real level of the zone just entered.
+fn parse_area_level(line:&str)->Option<u32>{
+ let level:u32=line.split_once("Generating level ")?.1.split_once(' ')?.0.parse().ok()?;
  (1..=100).contains(&level).then_some(level)
 }
 #[test]
 fn reads_character_level_from_log(){
  assert_eq!(parse_level("2026/12/05 13:00:00 1 abc [INFO Client 42] : Nil (Monk) is now level 15"),Some(15));
+ assert_eq!(parse_level_up("2026/12/05 13:00:00 1 abc [INFO Client 42] : Nil Two (Monk) is now level 15"),Some(("Nil Two","Monk",15)));
  assert_eq!(parse_level("2026/12/05 13:00:00 1 abc [DEBUG Client 42] Generating level 14 area \"G1_13_1\""),None);
  assert_eq!(parse_level("2026/12/05 13:00:00 1 abc [INFO Client 42] : @From Bob: is now level 999"),None);
+ assert_eq!(parse_area_level("2026/12/05 13:00:00 1 abc [DEBUG Client 42] Generating level 14 area \"G1_13_1\" with seed 1"),Some(14));
+ assert_eq!(parse_area_level("] : Nil (Monk) is now level 15"),None);
 }
 /// Returns (zone changed, character level changed).
 fn poll(e:&mut Engine)->Result<(bool,bool),String>{
@@ -233,7 +247,12 @@ fn poll(e:&mut Engine)->Result<(bool,bool),String>{
  e.offset+=n as u64;e.pending.extend(buf);let Some(end)=e.pending.iter().rposition(|x|*x==b'\n')else{return Ok((false,false))};
  let lines=e.pending.drain(..=end).collect::<Vec<_>>();let mut changed=false;let mut leveled=false;
  for line in String::from_utf8_lossy(&lines).lines(){
- if let Some(level)=parse_level(line){put(&e.db,"character-level",&level.to_string())?;leveled=true;}
+ if let Some((name,class,level))=parse_level_up(line){
+  put(&e.db,"character-level",&level.to_string())?;
+  put(&e.db,"character-name",&serde_json::to_string(&serde_json::json!({"name":name,"class":class})).map_err(err)?)?;
+  leveled=true;
+ }
+ if let Some(level)=parse_area_level(line){put(&e.db,"area-level",&level.to_string())?;leveled=true;}
  if let Some(z)=tracked_zone(line,&mut e.awaiting_entry){e.observe_zone(z)?;changed=true;
  if e.run.running{
   let step_zones:Vec<&str>=e.run.steps.iter().map(|s|s.zone.as_str()).collect();
@@ -283,7 +302,7 @@ fn show_panel(app:&tauri::AppHandle,state:&Shared,label:&str)->Result<(),String>
  if show {show_panel(&app,&state,&label)?}else{
   let pos=w.outer_position().map_err(err)?;
   put(&state.lock().map_err(err)?.db,&format!("panel-position-{label}"),&serde_json::to_string(&(pos.x,pos.y)).map_err(err)?)?;
-  w.hide().map_err(err)?;
+  bands::hide_window(&w);
  }
  put(&state.lock().map_err(err)?.db,&format!("show-{label}"),if show{"1"}else{"0"})?;
  app.emit("changed",()).map_err(err)
@@ -297,7 +316,7 @@ fn show_panel(app:&tauri::AppHandle,state:&Shared,label:&str)->Result<(),String>
   if w.is_visible().map_err(err)?{
    let pos=w.outer_position().map_err(err)?;
    put(&state.lock().map_err(err)?.db,&format!("panel-position-{label}"),&serde_json::to_string(&(pos.x,pos.y)).map_err(err)?)?;
-   if mode=="hide"{w.hide().map_err(err)?;}
+   if mode=="hide"{bands::hide_window(&w);}
   }else if !visible && mode!="hide"{
    let saved=get(&state.lock().map_err(err)?.db,&format!("show-{label}"))?;
    if saved.as_deref()==Some("1") || (saved.is_none() && label=="hud"){
@@ -410,4 +429,4 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
    if w.label()=="overlay"{api.prevent_close();let _=overlay::open_overlay(w.app_handle().clone(),"hide".into());}
   }
  })
- .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,toggle_panel,open_craft_video,trade_link,overlay::open_overlay,overlay::fit_overlay,overlay::fit_hud,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,bands::band_state,bands::set_help_bars,bands::set_panels_follow_game,bands::return_to_game,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}
+ .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,toggle_panel,open_craft_video,trade_link,overlay::open_overlay,overlay::fit_overlay,overlay::fit_hud,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,bands::band_state,bands::set_help_bars,bands::set_panels_follow_game,bands::return_to_game,character_ocr::scan_character_sheet,character_ocr::set_sheet_ocr,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}

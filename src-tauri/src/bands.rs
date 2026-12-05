@@ -81,9 +81,7 @@ pub fn refresh(app: &AppHandle) {
                 let _ = window.set_position(PhysicalPosition::new(left, y));
                 show_quiet(&window);
             }
-            None => {
-                let _ = window.hide();
-            }
+            None => hide_window(&window),
         }
     }
     let _ = app.emit("bands-changed", geometry);
@@ -106,6 +104,20 @@ fn show_quiet(window: &WebviewWindow) {
 #[cfg(not(windows))]
 fn show_quiet(window: &WebviewWindow) {
     let _ = window.show();
+}
+
+/// Hides a floating window for real. Tauri keeps its own "visible" flag and skips the hide when
+/// it believes the window is already hidden — which is the case after `show_quiet`, because that
+/// bypasses it. So the window is hidden directly as well, and both states end up agreeing.
+pub fn hide_window(window: &WebviewWindow) {
+    let _ = window.hide();
+    #[cfg(windows)]
+    if let Ok(handle) = window.hwnd() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        unsafe {
+            ShowWindow(handle.0 as _, SW_HIDE);
+        }
+    }
 }
 
 /// Panels shown or hidden by hand take over from the automatic hide.
@@ -162,8 +174,11 @@ fn step(app: &AppHandle) {
             let mut hidden = Vec::new();
             for label in FLOATING {
                 if let Some(window) = app.get_webview_window(label) {
-                    if window.is_visible().unwrap_or(false) && window.hide().is_ok() && !label.starts_with("band-") {
-                        hidden.push(label);
+                    if window.is_visible().unwrap_or(false) {
+                        hide_window(&window);
+                        if !label.starts_with("band-") {
+                            hidden.push(label);
+                        }
                     }
                 }
             }
