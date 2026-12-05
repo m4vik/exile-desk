@@ -56,7 +56,7 @@ mod windows_mode {
                         return;
                     }
                     let _ = send.send(Ok(unsafe { GetCurrentThreadId() }));
-                    let mut window = None;
+                    let mut window: Option<OriginalWindow> = None;
                     while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
                         let target = message.wParam as HWND;
                         match message.message {
@@ -68,28 +68,47 @@ mod windows_mode {
                                 );
                             }
                             TOGGLE if unsafe { GetForegroundWindow() } == target => {
+                                let layout = Layout::from(message.lParam);
+                                // The other layout on the already widened window just moves it.
+                                if let Some(current) = window.as_mut() {
+                                    if current.handle == target && current.layout != layout {
+                                        if let Some(bounds) = place(target, layout) {
+                                            current.layout = layout;
+                                            report(&app, target, Some(bounds), layout);
+                                        }
+                                        continue;
+                                    }
+                                }
                                 if let Some(current) = window.take() {
                                     restore(current);
                                     WIDE_WINDOW.set(null_mut());
+                                    report(&app, current.handle, None, current.layout);
                                     if current.handle == target {
                                         continue;
                                     }
                                 }
-                                window = widen(target);
+                                window = widen(target, layout);
                                 WIDE_WINDOW.set(
                                     window.as_ref().map_or(null_mut(), |current| current.handle),
                                 );
+                                if let Some(current) = window.as_ref() {
+                                    report(&app, target, Some(wide_rect(current.monitor, layout)), layout);
+                                }
                             }
                             MOVE if WIDE_WINDOW.get() == target
                                 && unsafe { GetForegroundWindow() } == target =>
                             {
-                                nudge(target, message.lParam);
+                                if let Some(bounds) = nudge(target, message.lParam) {
+                                    let layout = window.as_ref().map_or(Layout::Centre, |current| current.layout);
+                                    report(&app, target, Some(bounds), layout);
+                                }
                             }
                             _ => {}
                         }
                     }
                     if let Some(current) = window {
                         restore(current);
+                        report(&app, current.handle, None, current.layout);
                     }
                     unsafe { UnhookWindowsHookEx(hook) };
                 })?;
@@ -180,14 +199,17 @@ mod windows_mode {
                 let target = unsafe { GetForegroundWindow() };
                 let held = |key| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
                 if !held(VK_MENU) && !held(VK_LWIN) && !held(VK_RWIN) {
-                    if key_code == VK_F2
-                        && !held(VK_CONTROL)
-                        && !held(VK_SHIFT)
-                        && game_window(target)
-                    {
+                    // F2: game window centred as before. Ctrl+F2: pinned to the top, free space below.
+                    if key_code == VK_F2 && !held(VK_SHIFT) && game_window(target) {
+                        let layout = if held(VK_CONTROL) { Layout::Top } else { Layout::Centre };
                         if !F2_DOWN.replace(true)
                             && unsafe {
-                                PostThreadMessageW(GetCurrentThreadId(), TOGGLE, target as usize, 0)
+                                PostThreadMessageW(
+                                    GetCurrentThreadId(),
+                                    TOGGLE,
+                                    target as usize,
+                                    layout as isize,
+                                )
                             } == 0
                         {
                             F2_DOWN.set(false);
@@ -223,12 +245,40 @@ mod windows_mode {
         unsafe { CallNextHookEx(null_mut(), code, event, data) }
     }
 
+    /// Where the narrow game window sits on the monitor.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Layout {
+        /// The original script layout: a thin band above, a wider one below.
+        Centre = 0,
+        /// Flush with the top edge, all free space below for the helper bars.
+        Top = 1,
+    }
+
+    impl From<isize> for Layout {
+        fn from(value: isize) -> Self {
+            if value == 1 { Layout::Top } else { Layout::Centre }
+        }
+    }
+
     #[derive(Clone, Copy)]
     struct OriginalWindow {
         handle: HWND,
         pid: u32,
         style: isize,
         placement: WINDOWPLACEMENT,
+        monitor: RECT,
+        layout: Layout,
+    }
+
+    /// Tells the helper bars where the game now is; `None` means it is back to normal.
+    fn report(app: &tauri::AppHandle, handle: HWND, bounds: Option<RECT>, layout: Layout) {
+        let monitor = monitor_rect(handle);
+        let geometry = bounds.zip(monitor).map(|(game, monitor)| crate::bands::Geometry {
+            monitor: (monitor.left, monitor.top, monitor.right, monitor.bottom),
+            game: (game.left, game.top, game.right, game.bottom),
+            top_aligned: layout == Layout::Top,
+        });
+        crate::bands::set_geometry(app, geometry);
     }
 
     fn monitor_rect(window: HWND) -> Option<RECT> {
@@ -240,9 +290,12 @@ mod windows_mode {
         (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.rcMonitor)
     }
 
-    fn wide_rect(monitor: RECT) -> RECT {
+    fn wide_rect(monitor: RECT, layout: Layout) -> RECT {
         let height = monitor.bottom - monitor.top;
-        let top = monitor.top + height / 12;
+        let top = match layout {
+            Layout::Centre => monitor.top + height / 12,
+            Layout::Top => monitor.top,
+        };
         RECT {
             left: monitor.left,
             right: monitor.right,
@@ -251,11 +304,29 @@ mod windows_mode {
         }
     }
 
-    fn widen(handle: HWND) -> Option<OriginalWindow> {
+    /// Moves an already widened window to the other layout.
+    fn place(handle: HWND, layout: Layout) -> Option<RECT> {
+        let bounds = wide_rect(monitor_rect(handle)?, layout);
+        let moved = unsafe {
+            SetWindowPos(
+                handle,
+                null_mut(),
+                bounds.left,
+                bounds.top,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            )
+        };
+        (moved != 0).then_some(bounds)
+    }
+
+    fn widen(handle: HWND, layout: Layout) -> Option<OriginalWindow> {
         if !game_window(handle) {
             return None;
         }
-        let bounds = wide_rect(monitor_rect(handle)?);
+        let monitor = monitor_rect(handle)?;
+        let bounds = wide_rect(monitor, layout);
         let mut placement = WINDOWPLACEMENT {
             length: size_of::<WINDOWPLACEMENT>() as u32,
             ..Default::default()
@@ -276,6 +347,8 @@ mod windows_mode {
             pid,
             style,
             placement,
+            monitor,
+            layout,
         };
         unsafe {
             if IsZoomed(handle) != 0 {
@@ -335,13 +408,11 @@ mod windows_mode {
         }
     }
 
-    fn nudge(handle: HWND, direction: isize) {
-        let Some(monitor) = monitor_rect(handle) else {
-            return;
-        };
+    fn nudge(handle: HWND, direction: isize) -> Option<RECT> {
+        let monitor = monitor_rect(handle)?;
         let mut current = RECT::default();
         if unsafe { GetWindowRect(handle, &mut current) } == 0 {
-            return;
+            return None;
         }
         let coarse = ((monitor.bottom - monitor.top) / 36).max(1);
         let distance = if direction.abs() == 2 { coarse } else { 1 } * direction.signum() as i32;
@@ -349,7 +420,7 @@ mod windows_mode {
             monitor.top,
             (monitor.bottom - (current.bottom - current.top)).max(monitor.top),
         );
-        unsafe {
+        let moved = unsafe {
             SetWindowPos(
                 handle,
                 null_mut(),
@@ -358,23 +429,34 @@ mod windows_mode {
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-            );
-        }
+            )
+        };
+        (moved != 0).then_some(RECT {
+            left: current.left,
+            right: current.right,
+            top,
+            bottom: top + (current.bottom - current.top),
+        })
     }
 
     #[cfg(test)]
     #[test]
     fn widescreen_uses_monitor_origin_and_script_ratio() {
-        let result = wide_rect(RECT {
+        let monitor = RECT {
             left: -2560,
             top: 200,
             right: 0,
             bottom: 1640,
-        });
+        };
+        let result = wide_rect(monitor, Layout::Centre);
         assert_eq!(
             (result.left, result.top, result.right, result.bottom),
             (-2560, 320, 0, 1386)
         );
+        let top = wide_rect(monitor, Layout::Top);
+        assert_eq!((top.top, top.bottom), (200, 1266));
+        assert_eq!(Layout::from(1), Layout::Top);
+        assert_eq!(Layout::from(0), Layout::Centre);
     }
 
     #[cfg(test)]
@@ -416,10 +498,10 @@ mod windows_mode {
                 assert_ne!(SetWindowTextW(window, title.as_ptr()), 0);
                 assert_eq!(poe2_window(window), supported);
             }
-            let saved = widen(window).expect("widescreen");
+            let saved = widen(window, Layout::Centre).expect("widescreen");
             let mut changed = RECT::default();
             assert_ne!(GetWindowRect(window, &mut changed), 0);
-            let expected = wide_rect(monitor_rect(window).unwrap());
+            let expected = wide_rect(monitor_rect(window).unwrap(), Layout::Centre);
             assert_eq!(rect_values(changed), rect_values(expected));
             assert_eq!(GetWindowLongPtrW(window, GWL_STYLE) & FRAME, 0);
             restore(saved);

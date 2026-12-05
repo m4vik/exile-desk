@@ -6,6 +6,7 @@ const actions = {
   split: 'Отметить сплит',
   toggle: 'Показать или скрыть HUD',
   edit: 'Переместить или закрепить HUD',
+  'help-bars': 'Инфо-полосы в широком режиме',
 
   'regex-menu': 'Меню regex',
   'regex-quick': 'Вставить выбранный regex',
@@ -71,8 +72,9 @@ export function HotkeySettings({bindings, onChange, regex = false}: {bindings: B
     <div>
       {!regex && <h2>Горячие клавиши</h2>}
       {!regex && bindings.widescreen && <p>
-        <kbd>F2</kbd> переключает широкое окно PoE. В широком режиме <kbd>Ctrl</kbd> + <kbd>↑ / ↓</kbd> двигает окно,
-        а <kbd>Shift</kbd> + <kbd>↑ / ↓</kbd> сдвигает его на один пиксель.
+        <kbd>F2</kbd> переключает широкое окно PoE по центру, <kbd>Ctrl</kbd> + <kbd>F2</kbd> — широкое окно у верхнего края
+        со свободной полосой снизу. В широком режиме <kbd>Ctrl</kbd> + <kbd>↑ / ↓</kbd> двигает окно,
+        а <kbd>Shift</kbd> + <kbd>↑ / ↓</kbd> сдвигает его на один пиксель. В свободных полосах выводятся инфо-полосы персонажа и прокачки.
         {bindings.widescreen.error && <small role="alert"> Не удалось включить Widescreen. {bindings.widescreen.error}</small>}
       </p>}
       {Object.entries(actions).filter(([id]) => id.startsWith('regex-') === regex).map(([id, title]) => {

@@ -4,9 +4,9 @@ use std::{collections::BTreeMap,sync::Mutex};
 use tauri::{AppHandle,Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt,Shortcut,ShortcutState};
 
-const DEFAULTS:[(&str,&str);9]=[
+const DEFAULTS:[(&str,&str);10]=[
  ("dashboard","Shift+Space"),("split","Control+Shift+F9"),
- ("toggle","Control+Shift+F10"),("edit","Control+Shift+F8"),
+ ("toggle","Control+Shift+F10"),("edit","Control+Shift+F8"),("help-bars","Control+Shift+F7"),
 
  ("regex-menu","Control+Shift+R"),("regex-quick","Control+Shift+Y"),
  ("regex-category-1",""),("regex-category-2",""),("regex-category-3",""),
@@ -37,6 +37,7 @@ fn register(app:&AppHandle,key:Shortcut,command:String)->Result<(),String>{
   }
   let state=app.state::<Shared>();
   if command=="split"{let _=action(app.clone(),state,"split".into(),None,None);return}
+  if command=="help-bars"{let _=super::bands::set_help_bars(app.clone(),None);return}
   let editing=state.lock().map(|e|e.edit).unwrap_or(false);
   let visible=super::visible_panel(app);
   let mode=match command.as_str(){"toggle" if visible=>"hide","edit" if !editing=>"edit",_=>"view"};

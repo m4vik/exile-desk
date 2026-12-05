@@ -13,6 +13,7 @@ import {CurrencyIcon} from './currencyArt';
 import {StepKindIcon} from './gameIcons';
 import {HotkeySettings, shortcutLabel, type Bindings} from './hotkeys';
 import {FloatingHudPreview} from './hudOverlay';
+import {BandSettings, HelperBand} from './helperBands';
 import {HudPresets} from './hudPresets';
 import {HudStepHint, SkillPlan} from './hudStepHint';
 import {Instilling} from './instilling';
@@ -424,7 +425,7 @@ function App() {
             <span>{nextStep.name}</span>
           </div>
         )}
-        <div className="hud-panel-tools"><button onClick={()=>panel('guide')}>Mini guide</button><button onClick={()=>panel('skills')}>Gem plan</button></div>
+        <div className="hud-panel-tools"><button onClick={()=>panel('guide')}>Mini guide</button><button onClick={()=>panel('skills')}>Gem plan</button><button title="Info bars in the free space of the narrow game window" onClick={()=>guard(()=>call('set_help_bars',{}))}>Info bars</button></div>
         <HudPresets editing={!!snap?.edit} onLock={() => showHud('view')} />
         {error && <span>{error}</span>}
       </div>
@@ -517,6 +518,7 @@ function App() {
               <button onClick={()=>panel('guide')}>Мини-гид</button>
               <button onClick={()=>panel('hud')}>HUD таймера</button>
               <button onClick={()=>panel('skills')}>Связки</button>
+              <button title="Полосы с персонажем и прокачкой в свободном месте широкого режима (F2 / Ctrl+F2)" onClick={()=>isTauri()?guard(()=>call('set_help_bars',{})):window.open('?band=bottom&role=all','exile-band','popup,width=1500,height=280')}>Инфо-полосы</button>
             </div>
           </header>
 
@@ -576,7 +578,7 @@ function App() {
               >
                 Сохранить подключение
               </button>
-              <CampaignLevel edit/><label>Лига приложения<select value={league} onChange={e => {const next = e.target.value; guard(() => write("league", next));}}>
+              <CampaignLevel edit/><BandSettings/><label>Лига приложения<select value={league} onChange={e => {const next = e.target.value; guard(() => write("league", next));}}>
                 {[...new Set([league, ...leagueOptions])].filter(Boolean).map(name => <option key={name}>{name}</option>)}
               </select></label>
               <HotkeySettings bindings={bindings} onChange={setBindings} />
@@ -670,4 +672,5 @@ function App() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+const bandPosition = new URLSearchParams(location.search).get('band');
+createRoot(document.getElementById('root')!).render(bandPosition ? <HelperBand position={bandPosition === 'top' ? 'top' : 'bottom'}/> : <App />);

@@ -4,6 +4,7 @@ use std::{fs,io::{Read,Seek,SeekFrom},path::PathBuf,sync::Mutex,time::{Duration,
 use rusqlite::{params,Connection,OptionalExtension};
 use serde::{Deserialize,Serialize};
 use tauri::{Emitter,Manager,State};
+mod bands;
 mod hotkeys;
 mod item_clipboard;
 mod loot_filter;
@@ -276,6 +277,7 @@ fn show_panel(app:&tauri::AppHandle,state:&Shared,label:&str)->Result<(),String>
 }
 #[tauri::command] fn toggle_panel(app:tauri::AppHandle,state:State<Shared>,label:String)->Result<(),String>{
  if !PANELS.contains(&label.as_str()){return Err("Unknown panel".into())}
+ bands::forget_hidden();
  let w=app.get_webview_window(&label).ok_or("HUD unavailable")?;
  let show=!w.is_visible().map_err(err)?;
  if show {show_panel(&app,&state,&label)?}else{
@@ -287,6 +289,7 @@ fn show_panel(app:&tauri::AppHandle,state:&Shared,label:&str)->Result<(),String>
  app.emit("changed",()).map_err(err)
 }
 #[tauri::command] fn hud(app:tauri::AppHandle,state:State<Shared>,mode:String)->Result<(),String>{
+ bands::forget_hidden();
  let visible=visible_panel(&app);
  let mut any=false;
  for label in PANELS{
@@ -374,6 +377,7 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
  engine.align_log();
  app.manage(Mutex::new(engine));
  hotkeys::init(app.handle())?;
+ bands::start(app.handle().clone());
  #[cfg(windows)]
  app.manage(Mutex::new(widescreen::Widescreen::start(app.handle().clone()).map_err(err)));
  for config in &app.config().app.windows {
@@ -406,4 +410,4 @@ fn main(){tauri::Builder::default().plugin(tauri_plugin_global_shortcut::Builder
    if w.label()=="overlay"{api.prevent_close();let _=overlay::open_overlay(w.app_handle().clone(),"hide".into());}
   }
  })
- .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,toggle_panel,open_craft_video,trade_link,overlay::open_overlay,overlay::fit_overlay,overlay::fit_hud,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}
+ .invoke_handler(tauri::generate_handler![quit_desktop,data_get,data_set,compare_set_craft_library,regex_shortcuts::compare_set_regex_library,regex_shortcuts::paste_overlay_regex,status,history,action,detect_client_log,set_log,hud,toggle_panel,open_craft_video,trade_link,overlay::open_overlay,overlay::fit_overlay,overlay::fit_hud,item_clipboard::read_item_clipboard,loot_filter::loot_filter_status,loot_filter::write_loot_filter,hotkeys::hotkey_settings,hotkeys::set_hotkey,bands::band_state,bands::set_help_bars,bands::set_panels_follow_game,bands::return_to_game,market_ocr::read_market_screenshot]).run(tauri::generate_context!()).expect("Exile Desk");}
